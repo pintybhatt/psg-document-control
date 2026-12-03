@@ -636,6 +636,8 @@ export default {
     "controlledSaved": "ປັບປຸງເອກະສານຄວບຄຸມແລ້ວ.",
     "controlledSearch": "ຄົ້ນຫາລະຫັດ, ເລກ ຫຼື ຫົວຂໍ້ສອງພາສາ",
     "controlledAllStatuses": "ທຸກສະຖານະ",
+    "controlledAllTypes": "ທຸກປະເພດເອກະສານ",
+    "controlledResetFilters": "ລ້າງຕົວກອງ",
     "controlledRevision": "ສະບັບ",
     "controlledType": "ປະເພດເອກະສານ",
     "controlledOwnerDepartment": "ພະແນກເຈົ້າຂອງເອກະສານ",

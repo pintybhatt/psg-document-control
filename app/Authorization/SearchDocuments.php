@@ -34,6 +34,34 @@ class SearchDocuments
         return $this->metadataVisibility($actor, $profiles);
     }
 
+    /** @param list<array<string, mixed>> $contexts
+     * @return EloquentBuilder<DocumentSecurityProfile>
+     */
+    public function visibleProfilesForContexts(User $actor, array $contexts, ?DocumentResourceType $resourceType = null): EloquentBuilder
+    {
+        if ($contexts === []) {
+            return DocumentSecurityProfile::query()->whereRaw('1 = 0');
+        }
+
+        $profiles = DocumentSecurityProfile::query()->where('active', true)
+            ->when($resourceType !== null, fn (EloquentBuilder $query): EloquentBuilder => $query->where('resource_type', $resourceType->value))
+            ->whereIn('classification', array_column(Confidentiality::cases(), 'value'))
+            ->where(function (EloquentBuilder $query) use ($contexts): void {
+                foreach ($contexts as $context) {
+                    $query->orWhere(function (EloquentBuilder $branch) use ($context): void {
+                        $branch->where('company_id', $context['company_id'])->where('site_id', $context['site_id']);
+                        if ($context['department_id'] === null) {
+                            $branch->whereNull('department_id');
+                        } else {
+                            $branch->where('department_id', $context['department_id']);
+                        }
+                    });
+                }
+            });
+
+        return $this->metadataVisibility($actor, $profiles);
+    }
+
     /** @param EloquentBuilder<DocumentSecurityProfile> $profiles
      * @return EloquentBuilder<DocumentSecurityProfile>
      */

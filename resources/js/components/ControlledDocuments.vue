@@ -31,6 +31,7 @@ import { useNotifications } from './ui/useNotifications.js';
 
 const props = defineProps({
     scope: { type: Object, required: true },
+    contexts: { type: Array, default: () => [] },
     contextKey: { type: String, default: '' },
     departmentOptions: { type: Array, default: () => [] },
     endpoint: { type: String, required: true },
@@ -43,10 +44,11 @@ const { items, notify, dismiss } = useNotifications();
 const rows = ref([]), types = ref([]), people = ref([]), total = ref(0), page = ref(1);
 const defaultCustodianId = ref('');
 const automaticCompany = ref(false);
+const departmentFilter = ref('all');
 const search = ref(''), status = ref(''), typeFilter = ref('');
 const namespaceId = ref('');
 const namespaceOptions = computed(() => [{ value: '', label: t('numberingLegacy') }, ...(detail.value?.xppl_namespaces ?? []).map(item => ({ value: item.id, label: item.prefix }))]);
-const detail = ref(null), audits = ref([]), related = ref([]), editing = ref(false), action = ref('');
+const detail = ref(null), detailScope = ref(null), audits = ref([]), related = ref([]), editing = ref(false), action = ref('');
 const approvals = ref([]), reviews = ref([]), reviewAdjustments = ref([]), reviewSchedule = ref(null), execution = ref(null);
 const loading = ref(false), saving = ref(false), error = ref(''), fields = ref({});
 const replacements = ref([]), replacementSearch = ref('');
@@ -63,6 +65,8 @@ function storageUrl(record, revisionId) {
 }
 
 let controller;
+let lastSiteIdentity = '';
+let lastLookupKey = '';
 let reopenCreateAfterScopeChange = false;
 const contextLoading = ref(false);
 const contextValid = ref(true);
@@ -72,7 +76,17 @@ const additionalOpen = computed(() => ['description_en', 'description_lo'].some(
 const detailFields = [...textFields, 'description_en', 'description_lo', 'owner_name', 'custodian_name', ...dateFields, 'revision_reason', 'change_description'];
 const statuses = ['draft', 'current', 'superseded', 'obsolete', 'archived'];
 const label = item => item?.[language.value === 'lo' ? 'name_lo' : 'name_en'] || item?.name_en || '';
-const can = permission => props.scope.permissions.includes(permission);
+const availableContexts = computed(() => props.contexts.length ? props.contexts : [props.scope]);
+const siteIdentity = computed(() => `${props.scope.company_id}:${props.scope.site_id}`);
+const activeScope = computed(() => detailScope.value ?? props.scope);
+const can = permission => activeScope.value.permissions.includes(permission);
+const canCreate = computed(() => {
+    if (departmentFilter.value !== 'all') {
+        const selected = availableContexts.value.find(item => item.key === departmentFilter.value) ?? props.scope;
+        return selected.permissions.includes('controlled.drafts.manage');
+    }
+    return availableContexts.value.some(item => item.permissions.includes('controlled.drafts.manage'));
+});
 const canRegister = computed(() => can('controlled.register') && can('numbering.issue'));
 const draft = computed(() => detail.value?.revisions.find(item => item.status === 'draft'));
 const authoritative = computed(() => detail.value?.revisions.find(item => item.id === detail.value.authoritative_revision_id));
@@ -99,19 +113,21 @@ const approvalOptions = computed(() => [
     ...(can('controlled.approvals.record') ? ['approved', 'rejected'] : []),
 ].map(value => ({ value, label: t(`controlledApproval-${value}`) })));
 const typeOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...types.value.map(item => ({ value: item.id, label: label(item) }))]);
+const filterTypeOptions = computed(() => [{ value: '', label: t('controlledAllTypes') }, ...types.value.map(item => ({ value: item.id, label: label(item) }))]);
 const selectedType = computed(() => types.value.find(item => String(item.id) === String(form.type_id)));
 const automaticDraft = computed(() => (!detail.value || !detail.value.document_code)
     && (automaticCompany.value || types.value.some(item => item.automatic_numbering != null)));
 const numberPreview = computed(() => selectedType.value?.automatic_numbering);
 const selectedCategoryLabel = computed(() => label(selectedType.value?.category));
-const scopeDepartmentLabel = computed(() => label(props.scope.department) || t('siteWideDepartment'));
+const scopeDepartmentLabel = computed(() => label(activeScope.value.department) || t('siteWideDepartment'));
 const authorizedDepartmentOptions = computed(() => props.departmentOptions.length
     ? props.departmentOptions
-    : [{ value: props.scope.key, label: scopeDepartmentLabel.value }]);
+    : [{ value: props.scope.key, label: label(props.scope.department) || t('siteWideDepartment') }]);
+const registerDepartmentOptions = computed(() => [{ value: 'all', label: t('reportAllUnits') }, ...authorizedDepartmentOptions.value]);
 const departmentContext = computed({
-    get: () => props.contextKey || props.scope.key,
+    get: () => (detail.value && detailScope.value ? detailScope.value.key : (props.contextKey || props.scope.key)),
     set: value => {
-        if (value === (props.contextKey || props.scope.key)) { return; }
+        if (detail.value || value === (props.contextKey || props.scope.key)) { return; }
         reopenCreateAfterScopeChange = editing.value && !detail.value;
         if (reopenCreateAfterScopeChange) { contextLoading.value = true; contextValid.value = false; }
         emit('update:contextKey', value);
@@ -122,10 +138,57 @@ const statusOptions = computed(() => [{ value: '', label: t('controlledAllStatus
 const terminalOptions = computed(() => (detail.value?.status === 'current' ? ['obsolete', 'superseded'] : ['archived']).map(value => ({ value, label: t(`controlledStatus-${value}`) })));
 const classificationOptions = computed(() => ['normal', 'confidential', 'highly_confidential'].map(value => ({ value, label: t(`confidentiality-${value}`) })));
 const replacementOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...replacements.value.filter(item => item.id !== detail.value?.id).map(item => ({ value: item.id, label: item.document_code }))]);
-const columns = computed(() => [{ key: 'document_code', label: t('controlled-document_code') }, { key: 'title', label: t('controlledTitleLabel') }, { key: 'revision', label: t('controlledRevision') }, { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') }]);
-const displayRows = computed(() => rows.value.map(item => { const revision = item.revisions.find(revision => revision.id === item.authoritative_revision_id) ?? item.revisions.at(-1); return { ...item, title: label(revision?.title_en ? { name_en: revision.title_en, name_lo: revision.title_lo } : null), display_identifier: revision?.full_identifier || item.document_code, revision: revision?.identifier ?? '—' }; }));
-function scopeData() { return { company_id: props.scope.company_id, site_id: props.scope.site_id, department_id: props.scope.department_id }; }
-function url(path = '', extra = {}) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(), ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
+const columns = computed(() => [
+    { key: 'document_code', label: t('controlled-document_code'), type: 'reference' },
+    { key: 'title', label: t('controlledTitleLabel') },
+    { key: 'department', label: t('controlledOwnerDepartment') },
+    { key: 'revision', label: t('controlledRevision') },
+    { key: 'status', label: t('uiStatus') },
+    { key: 'effective_review_date', label: t('controlledNextReview'), type: 'date' },
+    { key: 'actions', label: t('rbacActions') },
+]);
+const displayRows = computed(() => rows.value.map(item => {
+    const revision = item.revisions.find(revision => revision.id === item.authoritative_revision_id) ?? item.revisions.at(-1);
+    const departmentContextItem = availableContexts.value.find(ctx => (ctx.department_id ?? null) === (item.department_id ?? null));
+    const departmentLabel = label(item.department ?? departmentContextItem?.department) || t('siteWideDepartment');
+    return {
+        ...item,
+        title: label(revision?.title_en ? { name_en: revision.title_en, name_lo: revision.title_lo } : null),
+        display_identifier: revision?.full_identifier || item.document_code,
+        department_label: departmentLabel,
+        revision: revision?.identifier ?? '—',
+        effective_review_date: item.effective_review_date ?? null,
+    };
+}));
+function scopeData(target = activeScope.value) { return { company_id: target.company_id, site_id: target.site_id, department_id: target.department_id }; }
+function listingScopeData() {
+    if (departmentFilter.value === 'all') {
+        return { company_id: props.scope.company_id, site_id: props.scope.site_id, all_departments: 1 };
+    }
+    const target = availableContexts.value.find(item => item.key === departmentFilter.value) ?? props.scope;
+    return { company_id: target.company_id, site_id: target.site_id, department_id: target.department_id };
+}
+function resolveRowScope(row) {
+    if (row?.company_id != null && row?.site_id != null) {
+        const match = availableContexts.value.find(item =>
+            item.company_id === row.company_id
+            && item.site_id === row.site_id
+            && (item.department_id ?? null) === (row.department_id ?? null)
+        );
+        if (match) { return match; }
+        return {
+            ...props.scope,
+            key: `${row.site_id}:${row.department_id ?? 'site'}`,
+            company_id: row.company_id,
+            site_id: row.site_id,
+            department_id: row.department_id ?? null,
+            department: row.department ?? null,
+        };
+    }
+    return detailScope.value ?? props.scope;
+}
+function listUrl(extra = {}) { return `${props.endpoint}?${new URLSearchParams(Object.entries({ ...listingScopeData(), ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
+function url(path = '', extra = {}, target = activeScope.value) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(target), ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
 function fail(failure) {
     if (failure.name === 'AbortError') { return; }
     fields.value = failure.fields ?? {};
@@ -133,15 +196,37 @@ function fail(failure) {
     if (!/^(controlled|rbac|numbering|storage|approval)/.test(error.value)) { error.value = 'rbacRequestFailed'; }
     if ([401, 403, 404, 419].includes(failure.status)) {
         approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
-        clearSelectedFile(); rows.value = []; detail.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; editing.value = false; action.value = '';
+        clearSelectedFile(); rows.value = []; detail.value = null; detailScope.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; editing.value = false; action.value = '';
         if (failure.status !== 404) { controller?.abort(); emit('unauthorized', failure); }
     }
 }
-async function load(signal = controller.signal) {
+async function load(signal = controller?.signal) {
     loading.value = true;
-    try { const result = await request(url('', { page: page.value, search: search.value, status: status.value, type_id: typeFilter.value }), { signal }); if (!signal.aborted) { rows.value = result.data; total.value = result.meta.total; } }
-    catch (failure) { if (!signal.aborted) { rows.value = []; total.value = 0; fail(failure); } }
-    finally { if (!signal.aborted) { loading.value = false; } }
+    try { const result = await request(listUrl({ page: page.value, search: search.value, status: status.value, type_id: typeFilter.value }), { signal }); if (!signal?.aborted) { rows.value = result.data; total.value = result.meta.total; } }
+    catch (failure) { if (!signal?.aborted) { rows.value = []; total.value = 0; fail(failure); } }
+    finally { if (!signal?.aborted) { loading.value = false; } }
+}
+async function loadLookups(target = props.scope, signal = controller?.signal) {
+    const result = await request(url('/lookups', {}, target), { signal });
+    if (signal?.aborted) { return null; }
+    lastLookupKey = target.key;
+    types.value = result.data;
+    automaticCompany.value = result.automatic_numbering ?? false;
+    people.value = result.people;
+    defaultCustodianId.value = result.people.some(person => person.id === result.default_custodian_id) ? result.default_custodian_id : '';
+    return result;
+}
+async function applyFilters() {
+    page.value = 1; error.value = '';
+    await load();
+}
+async function resetFilters() {
+    departmentFilter.value = 'all'; search.value = ''; status.value = ''; typeFilter.value = ''; page.value = 1; error.value = '';
+    await load();
+}
+async function onDepartmentFilterChange() {
+    page.value = 1; error.value = '';
+    await load();
 }
 async function refreshCreateContext() {
     controller?.abort(); controller = new AbortController(); const signal = controller.signal;
@@ -150,53 +235,99 @@ async function refreshCreateContext() {
     form.type_id = ''; form.classification = 'normal';
     people.value = []; form.owner_id = ''; form.custodian_id = ''; form.document_code = '';
     try {
-        const result = await request(url('/lookups'), { signal });
-        if (signal.aborted) { return; }
-        types.value = result.data;
-        automaticCompany.value = result.automatic_numbering ?? false;
-        contextValid.value = can('controlled.drafts.manage');
-        people.value = result.people;
-        defaultCustodianId.value = result.people.some(person => person.id === result.default_custodian_id) ? result.default_custodian_id : '';
+        const result = await loadLookups(props.scope, signal);
+        if (!result || signal.aborted) { return; }
+        contextValid.value = props.scope.permissions.includes('controlled.drafts.manage');
         form.custodian_id = defaultCustodianId.value;
     } catch (failure) { if (!signal.aborted) { fail(failure); } }
     finally { if (!signal.aborted) { contextLoading.value = false; } }
 }
 async function reset() {
+    const siteChanged = lastSiteIdentity !== siteIdentity.value;
+    if (reopenCreateAfterScopeChange) {
+        reopenCreateAfterScopeChange = false;
+        approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
+        await refreshCreateContext();
+        return;
+    }
+    if (!siteChanged) {
+        if (departmentFilter.value !== 'all' && !authorizedDepartmentOptions.value.some(item => item.value === departmentFilter.value)) {
+            departmentFilter.value = 'all';
+            page.value = 1;
+        }
+        if (!detail.value && !editing.value) {
+            await load();
+        }
+        return;
+    }
+    lastSiteIdentity = siteIdentity.value;
+    lastLookupKey = '';
+    departmentFilter.value = 'all';
+    search.value = ''; status.value = ''; typeFilter.value = '';
     approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
-    const reopenCreate = reopenCreateAfterScopeChange;
-    reopenCreateAfterScopeChange = false;
-    if (reopenCreate) { await refreshCreateContext(); return; }
     clearSelectedFile();
     contextLoading.value = false;
     contextValid.value = true;
     controller?.abort(); controller = new AbortController(); const signal = controller.signal;
-    rows.value = []; detail.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; page.value = 1; editing.value = false; action.value = ''; error.value = ''; fields.value = {}; saving.value = false;
+    rows.value = []; detail.value = null; detailScope.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; page.value = 1; editing.value = false; action.value = ''; error.value = ''; fields.value = {}; saving.value = false;
     await load(signal);
     if (signal.aborted) { return; }
-    try { const result = await request(url('/lookups'), { signal }); if (!signal.aborted) { types.value = result.data; automaticCompany.value = result.automatic_numbering ?? false; people.value = result.people; defaultCustodianId.value = result.people.some(person => person.id === result.default_custodian_id) ? result.default_custodian_id : '';
-        const query = new URLSearchParams(window.location.search);
-        if (/^[1-9][0-9]*$/.test(query.get('record') ?? '')) { await show({ id: query.get('record') }); }
-    } }
+    try {
+        const result = await loadLookups(props.scope, signal);
+        if (result && !signal.aborted) {
+            const query = new URLSearchParams(window.location.search);
+            if (/^[1-9][0-9]*$/.test(query.get('record') ?? '')) { await show({ id: query.get('record') }); }
+        }
+    }
     catch (failure) { if (!signal.aborted) { fail(failure); } }
 }
 async function show(row) {
     approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
     clearSelectedFile(); attachmentRevisionId.value = null;
+    const targetScope = resolveRowScope(row);
+    detailScope.value = targetScope;
     const signal = controller.signal;
     detail.value = null; audits.value = []; related.value = []; editing.value = false; action.value = ''; error.value = ''; fields.value = {}; loading.value = true;
-    try { const result = await request(url(`/${row.id}`), { signal }); if (!signal.aborted) { detail.value = { ...result.data, retention: result.retention }; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; reviewAdjustments.value = result.review_adjustments ?? []; reviewSchedule.value = result.review_schedule ?? null; await nextTick(); document.getElementById('controlled-detail-title')?.focus(); } }
+    try {
+        const result = await request(url(`/${row.id}`, {}, targetScope), { signal });
+        if (!signal.aborted) {
+            detailScope.value = resolveRowScope(result.data);
+            detail.value = { ...result.data, retention: result.retention }; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; reviewAdjustments.value = result.review_adjustments ?? []; reviewSchedule.value = result.review_schedule ?? null;
+            await nextTick(); document.getElementById('controlled-detail-title')?.focus();
+        }
+    }
     catch (failure) { if (!signal.aborted) { fail(failure); } }
     finally { if (!signal.aborted) { loading.value = false; } }
 }
-async function back() { clearSelectedFile(); detail.value = null; audits.value = []; related.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; editing.value = false; action.value = ''; error.value = ''; await load(); }
+async function back() { clearSelectedFile(); detail.value = null; detailScope.value = null; audits.value = []; related.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; editing.value = false; action.value = ''; error.value = ''; await load(); }
 async function edit(create = false) {
     clearSelectedFile();
-    if (create) { detail.value = null; audits.value = []; related.value = []; }
+    if (create) { detail.value = null; detailScope.value = null; audits.value = []; related.value = []; }
     for (const key of [...textFields, ...dateFields, 'description_en', 'description_lo', 'owner_id', 'custodian_id', 'revision_reason', 'change_description']) { form[key] = draft.value?.[key] ?? ''; }
     Object.assign(form, { document_code: detail.value?.document_code ?? '', type_id: detail.value?.type_id ?? '', classification: 'normal' });
     if (create) { form.custodian_id = defaultCustodianId.value; }
     if (create) { form.revision_reason = 'Initial issue'; form.change_description = 'First issue of the document'; }
     editing.value = true; action.value = ''; fields.value = {}; error.value = '';
+    if (create) {
+        const preferredKey = departmentFilter.value !== 'all'
+            ? departmentFilter.value
+            : (props.scope.permissions.includes('controlled.drafts.manage')
+                ? props.scope.key
+                : (availableContexts.value.find(item => item.permissions.includes('controlled.drafts.manage'))?.key ?? props.scope.key));
+        if (preferredKey && preferredKey !== props.scope.key) {
+            reopenCreateAfterScopeChange = true;
+            contextLoading.value = true;
+            contextValid.value = false;
+            emit('update:contextKey', preferredKey);
+        } else if (lastLookupKey !== props.scope.key) {
+            await refreshCreateContext();
+        }
+    } else if (detailScope.value && lastLookupKey !== detailScope.value.key) {
+        contextLoading.value = true;
+        try { await loadLookups(detailScope.value); }
+        catch (failure) { fail(failure); }
+        finally { contextLoading.value = false; }
+    }
     await nextTick(); editor.value?.querySelector('h2')?.focus();
 }
 async function save() {
@@ -214,6 +345,7 @@ async function save() {
         const result = await request(url(detail.value ? `/${detail.value.id}` : ''), { method: detail.value ? 'PATCH' : 'POST', body: { ...scopeData(), ...body }, signal });
         if (signal.aborted) { return; }
         // Keep the saved identity before attempting the separate attachment request.
+        detailScope.value = resolveRowScope(result.data);
         detail.value = result.data;
         if (selectedFile.value) { pendingUpload.value = true; await uploadSavedDraft(); }
         else { await show(result.data); notify({ type: 'success', messageKey: 'controlledSaved' }); }
@@ -239,7 +371,11 @@ async function uploadSavedDraft() {
 }
 async function cancelEdit() {
     if (pendingUpload.value) { await show(detail.value); }
-    else { clearSelectedFile(); editing.value = false; }
+    else {
+        clearSelectedFile();
+        editing.value = false;
+        if (!detail.value && !rows.value.length) { await load(); }
+    }
 }
 async function mutate(path, body, method = 'POST') {
     const signal = controller.signal;
@@ -284,26 +420,32 @@ async function submitAction() {
     if (action.value === 'status') { Object.assign(body, { status: actionForm.status, reason: actionForm.reason }); if (actionForm.status === 'superseded') { body.replaced_by_id = actionForm.replaced_by_id; } }
     await mutate(`/${detail.value.id}/${action.value}`, body);
 }
-watch(() => props.scope.key, reset, { immediate: true });
+watch(() => [siteIdentity.value, props.scope.key], reset, { immediate: true });
 watch(() => detail.value?.id, () => { namespaceId.value = ''; });
 onBeforeUnmount(() => controller?.abort());
 </script>
 
 <template>
     <section class="flex flex-col gap-5">
-        <SelectInput v-if="!detail && !editing && authorizedDepartmentOptions.length > 1" id="controlled-context" v-model="departmentContext" :label="t('controlledOwnerDepartment')" :options="authorizedDepartmentOptions" :disabled="loading || saving" class="max-w-sm" />
-        <div v-if="!detail && !editing" class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-lg font-semibold">{{ t('controlledTitle') }}</h2><UiButton v-if="can('controlled.drafts.manage')" :disabled="loading || saving" @click="edit(true)">{{ t('controlledCreate') }}</UiButton></div>
+        <div v-if="!detail && !editing" class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-lg font-semibold">{{ t('controlledTitle') }}</h2><UiButton v-if="canCreate" :disabled="loading || saving" @click="edit(true)">{{ t('controlledCreate') }}</UiButton></div>
         <PageBackButton v-if="detail || editing" :disabled="saving || loading || attachmentBusy" @click="back" />
         <p v-if="error" role="alert" class="rounded-xl bg-red-50 p-4 text-red-800">{{ t(error) }}</p>
         <template v-if="!detail && !editing">
-            <form class="grid grid-cols-1 items-end gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" @submit.prevent="page = 1; error = ''; load()">
+            <form class="grid grid-cols-1 items-end gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1.8fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]" @submit.prevent="applyFilters">
+                <SelectInput id="controlled-context" v-model="departmentFilter" :label="t('controlledOwnerDepartment')" :options="registerDepartmentOptions" :disabled="loading || saving" @update:model-value="onDepartmentFilterChange" />
                 <TextInput id="controlled-search" v-model="search" :label="t('controlledSearch')" maxlength="200" />
                 <SelectInput id="controlled-status-filter" v-model="status" :label="t('uiStatus')" :options="statusOptions" />
-                <SelectInput id="controlled-type-filter" v-model="typeFilter" :label="t('documentType')" :options="typeOptions" />
-                <UiButton type="submit" :disabled="loading">{{ t('incomingApplyFilters') }}</UiButton>
+                <SelectInput id="controlled-type-filter" v-model="typeFilter" :label="t('documentType')" :options="filterTypeOptions" />
+                <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4 xl:col-span-1 xl:justify-end">
+                    <UiButton type="submit" :disabled="loading">{{ t('incomingApplyFilters') }}</UiButton>
+                    <UiButton id="controlled-reset-filters" variant="secondary" :disabled="loading" @click="resetFilters">{{ t('controlledResetFilters') }}</UiButton>
+                </div>
             </form>
             <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('controlledTitle')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load()">
                 <template #cell-document_code="{ row }"><button type="button" :title="row.display_identifier || t('controlledUnnumbered')" :disabled="loading" class="text-left font-semibold text-teal-800 hover:underline" @click="show(row)">{{ row.display_identifier || t('controlledUnnumbered') }}</button><span class="block font-mono text-xs text-slate-500">{{ row.internal_number || '—' }}</span></template>
+                <template #cell-title="{ row }"><span class="line-clamp-2 max-w-md wrap-anywhere" :title="row.title">{{ row.title || '—' }}</span></template>
+                <template #cell-department="{ row }"><span class="whitespace-nowrap">{{ row.department_label }}</span></template>
+                <template #cell-revision="{ row }"><span class="font-mono whitespace-nowrap">{{ row.revision }}</span></template>
                 <template #cell-status="{ row }"><StatusBadge :status="row.status" :label="t(`controlledStatus-${row.status}`)" /></template>
                 <template #cell-actions="{ row }"><UiButton variant="secondary" :disabled="loading" @click="show(row)">{{ t('rbacDetails') }}</UiButton></template>
             </DataTable>
@@ -359,7 +501,7 @@ onBeforeUnmount(() => controller?.abort());
             <section v-else-if="draft" class="flex flex-col gap-3 rounded-2xl border border-teal-200 bg-white p-4 sm:p-5">
                 <p v-if="authoritative" class="text-sm text-slate-600">{{ t('controlledReleasedAttachment', { revision: revisionLabel(authoritative) }) }} · {{ t('controlledDraftFileHelp') }}</p>
                 <p class="text-sm font-semibold text-teal-900">{{ t('controlledDraftAttachment', { revision: revisionLabel(draft) }) }}</p>
-                <DocumentStorage mode="attachments" embedded :fixed-revision="draft.id" :endpoint="detail.storage_url" :scope="scope" :csrf-token="csrfToken" :disabled="saving" @failure="fail" @busy="attachmentBusy = $event" @changed="execution && show(detail)" />
+                <DocumentStorage mode="attachments" embedded :fixed-revision="draft.id" :endpoint="detail.storage_url" :scope="activeScope" :csrf-token="csrfToken" :disabled="saving" @failure="fail" @busy="attachmentBusy = $event" @changed="execution && show(detail)" />
             </section>
             <p v-if="contextLoading" role="status" class="text-sm text-slate-600">{{ t('documentDepartmentLoading') }}</p>
             <FormActions><UiButton variant="secondary" :disabled="saving || attachmentBusy" @click="cancelEdit">{{ t(pendingUpload ? 'controlledContinueWithoutAttachment' : 'uiCancel') }}</UiButton><UiButton type="submit" :loading="saving" :disabled="contextLoading || !contextValid || attachmentBusy">{{ t(pendingUpload ? 'controlledRetryAttachment' : 'controlledSave') }}</UiButton></FormActions>
@@ -371,7 +513,7 @@ onBeforeUnmount(() => controller?.abort());
                     <UiButton v-for="revision in detail.revisions.toReversed()" :key="revision.id" variant="secondary" :disabled="saving || loading || attachmentBusy" :aria-pressed="attachmentRevision.id === revision.id" @click="attachmentRevisionId = revision.id">{{ t(revision.status === 'draft' ? 'controlledDraftAttachment' : revision.id === detail.authoritative_revision_id ? 'controlledReleasedAttachment' : 'controlledHistoryAttachment', { revision: revisionLabel(revision) }) }}</UiButton>
                 </div>
                 <p class="text-sm font-semibold text-teal-900">{{ t(attachmentRevision.status === 'draft' ? 'controlledDraftAttachment' : attachmentRevision.id === detail.authoritative_revision_id ? 'controlledReleasedAttachment' : 'controlledHistoryAttachment', { revision: revisionLabel(attachmentRevision) }) }}</p>
-                <DocumentStorage mode="attachments" :fixed-revision="attachmentRevision.id" :endpoint="detail.storage_url" :scope="scope" :csrf-token="csrfToken" :disabled="saving" @failure="fail" @busy="attachmentBusy = $event" @changed="execution && show(detail)" />
+                <DocumentStorage mode="attachments" :fixed-revision="attachmentRevision.id" :endpoint="detail.storage_url" :scope="activeScope" :csrf-token="csrfToken" :disabled="saving" @failure="fail" @busy="attachmentBusy = $event" @changed="execution && show(detail)" />
             </section>
             <dl class="grid gap-4 md:grid-cols-2">
                 <div><dt class="text-sm text-slate-600">{{ t('controlledNumber') }}</dt><dd class="font-mono">{{ detail.internal_number || '—' }}</dd></div>
@@ -381,7 +523,7 @@ onBeforeUnmount(() => controller?.abort());
                 <div><dt class="text-sm text-slate-600">{{ t('outgoingClassification') }}</dt><dd>{{ t(`confidentiality-${detail.classification}`) }}</dd></div>
                 <div><dt class="text-sm text-slate-600">{{ t('controlledAuthoritative') }}</dt><dd class="font-semibold">{{ authoritative ? `${authoritative.full_identifier || authoritative.identifier} · ${language === 'lo' ? authoritative.title_lo || authoritative.title_en : authoritative.title_en}` : t('controlledNoAuthority') }}</dd></div>
             </dl>
-            <DocumentApprovalPanel v-if="execution" :execution="execution" :scope="scope" :csrf-token="csrfToken" kind="controlled" @failure="fail" @saved="show(detail)" />
+            <DocumentApprovalPanel v-if="execution" :execution="execution" :scope="activeScope" :csrf-token="csrfToken" kind="controlled" @failure="fail" @saved="show(detail)" />
             <DocumentRetentionDetails v-if="detail.retention" :retention="detail.retention" />
             <div v-if="authoritative || reviewSchedule" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                 <p v-if="reviewSchedule">{{ t('controlledReviewStatus') }}: <span class="font-semibold">{{ t(`controlledReviewStatus-${reviewSchedule.status}`) }}</span></p>
@@ -412,7 +554,7 @@ onBeforeUnmount(() => controller?.abort());
                 </fieldset>
                 <div class="flex gap-3"><UiButton type="submit" :loading="saving" :disabled="loading">{{ t('uiConfirm') }}</UiButton><UiButton variant="secondary" :disabled="saving" @click="action = ''">{{ t('uiCancel') }}</UiButton></div>
             </form>
-            <DocumentStorage mode="physical" v-if="detail.storage_url" :key="detail.id" :endpoint="detail.storage_url" :scope="scope" :csrf-token="csrfToken" :revisions="detail.revisions" :fixed-revision="attachmentRevision?.id" @failure="fail" />
+            <DocumentStorage mode="physical" v-if="detail.storage_url" :key="detail.id" :endpoint="detail.storage_url" :scope="activeScope" :csrf-token="csrfToken" :revisions="detail.revisions" :fixed-revision="attachmentRevision?.id" @failure="fail" />
             <p v-if="!execution" class="text-sm text-slate-600">{{ t('controlledConfirm-approvals') }}</p>
             <h3 class="font-semibold">{{ t('controlledHistory') }}</h3>
             <details v-for="revision in detail.revisions.toReversed()" :key="revision.id" :open="revision.id === detail.authoritative_revision_id || (!authoritative && revision.status === 'draft')" class="rounded-xl border border-slate-200 p-4">

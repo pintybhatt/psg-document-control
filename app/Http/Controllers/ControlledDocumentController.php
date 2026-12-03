@@ -29,26 +29,29 @@ class ControlledDocumentController extends Controller
     {
         $page = $request->integer('page', 1);
         $perPage = $request->integer('per_page', 10);
-        $query = $manager->query($request->documentScope())->with(['profile', 'type.category', 'revisions.owner', 'revisions.custodian', 'currentRevision'])
-            ->when($request->filled('status'), fn (Builder $query): Builder => $query->where('status', $request->input('status')))
-            ->when($request->filled('type_id'), fn (Builder $query): Builder => $query->where('type_id', $request->integer('type_id')))
+        $contexts = $manager->authorizedListingContexts(
+            $request->user(),
+            $request->integer('company_id'),
+            $request->integer('site_id'),
+            $request->filled('department_id') ? $request->integer('department_id') : null,
+            $request->boolean('all_departments')
+        );
+        $paginator = $manager->listingQuery($request->user(), $contexts)
+            ->when($request->filled('status'), fn (Builder $query): Builder => $query->where('controlled_documents.status', $request->input('status')))
+            ->when($request->filled('type_id'), fn (Builder $query): Builder => $query->where('controlled_documents.type_id', $request->integer('type_id')))
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $term = '%'.$request->input('search').'%';
-                $query->where(fn (Builder $query): Builder => $query->where('document_code', 'like', $term)->orWhere('internal_number', 'like', $term)
+                $query->where(fn (Builder $query): Builder => $query->where('controlled_documents.document_code', 'like', $term)->orWhere('controlled_documents.internal_number', 'like', $term)
                     ->orWhereHas('revisions', fn (Builder $query): Builder => $query->where('title_en', 'like', $term)->orWhere('title_lo', 'like', $term)));
-            })->orderByDesc('id');
+            })->orderByDesc('controlled_documents.id')->paginate($perPage, ['*'], 'page', $page);
+
         $rows = [];
-        $total = 0;
-        foreach ($query->lazy() as $record) {
-            if ($manager->canRead($request->user(), $record)) {
-                if ($total >= ($page - 1) * $perPage && count($rows) < $perPage) {
-                    $rows[] = $record;
-                }
-                $total++;
-            }
+        foreach ($paginator->items() as $record) {
+            abort_unless($manager->canRead($request->user(), $record), 404);
+            $rows[] = $record;
         }
 
-        return response()->json(['data' => ControlledDocumentResource::collection($rows), 'meta' => ['total' => $total, 'current_page' => $page, 'per_page' => $perPage]]);
+        return response()->json(['data' => ControlledDocumentResource::collection($rows), 'meta' => ['total' => $paginator->total(), 'current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage()]]);
     }
 
     public function lookups(ControlledDocumentRequest $request, ManageControlledDocuments $manager): JsonResponse

@@ -307,7 +307,8 @@ it('selects only authorized owner departments inside a fresh form and clears sta
     await flushPromises();
 
     expect(wrapper.get('label[for="controlled-context"]').text()).toBe(en.controlledOwnerDepartment);
-    expect(wrapper.findAll('#controlled-context option').map(option => option.text())).toEqual(['Administration', 'Engineering', en.siteWideDepartment]);
+    expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.findAll('#controlled-context option').map(option => option.text())).toEqual([en.reportAllUnits, 'Administration', 'Engineering', en.siteWideDepartment]);
     await button(wrapper, en.controlledCreate).trigger('click');
     expect(wrapper.find('#controlled-context').exists()).toBe(false);
     expect(wrapper.findAll('#controlled-department option').map(option => option.text())).toEqual(['Administration', 'Engineering', en.siteWideDepartment]);
@@ -534,4 +535,112 @@ it('hides review due date adjustment when unauthorized or when no due date is el
     server({ released: true, reviewSchedule: { status: 'current', policy_enabled: true, interval_months: 12, baseline: 'completion_date', next_review_date: '2027-10-26', due_soon_days: 30, eligible_for_adjustment: true } });
     const reader = await render({ ...scope, permissions: [] }); await show(reader);
     expect(reader.findAll('button').some(item => item.text() === en['controlledAction-adjust_review_date'])).toBe(false);
+});
+
+it('defaults to all authorized departments, renders department and effective review columns, opens detail in document context, restores filters, and resets filters', async () => {
+    const siteWide = { ...scope, key: '7:site', department_id: null, department: null };
+    const itDept = { ...scope, key: '7:15', department_id: 15, department: { id: 15, code: 'IT', name_en: 'IT Department', name_lo: 'ພະແນກໄອທີ' } };
+    const admDept = { ...scope, key: '7:12', department_id: 12, department: { id: 12, code: 'ADM', name_en: 'Administration', name_lo: 'ພະແນກບໍລິຫານ' } };
+    const listRecords = [
+        { ...draft, id: 101, document_code: 'XPPL-IT-SOP-0001', company_id: 4, site_id: 7, department_id: 15, department: itDept.department, status: 'current', current_revision_id: 11, authoritative_revision_id: 11, effective_review_date: '2028-02-29', revisions: [{ ...revision, status: 'current', title_en: 'IT Backup Procedure', title_lo: 'ລະບຽບສຳຮອງຂໍ້ມູນ' }] },
+        { ...draft, id: 102, document_code: 'XPPL-SITE-0001', company_id: 4, site_id: 7, department_id: null, department: null, status: 'draft', effective_review_date: null, revisions: [{ ...revision, id: 22, status: 'draft', title_en: 'Site Draft', title_lo: 'ຮ່າງສະຖານທີ່' }] },
+    ];
+    const fetch = vi.fn(async (url, options = {}) => {
+        const parsed = new URL(url, 'http://localhost');
+        const path = parsed.pathname;
+        if (path.endsWith('/contexts')) { return response({ data: [siteWide, itDept, admDept].map(item => ({ ...item, company: { name_en: 'XPPL', name_lo: 'XPPL' }, site: { name_en: 'Head Office', name_lo: 'ສຳນັກງານໃຫຍ່' } })) }); }
+        if (path.endsWith('/lookups')) { return response({ data: [{ ...type, automatic_numbering: null }], people: [{ id: 5, name: 'Example owner' }], default_custodian_id: 5 }); }
+        if (path === '/controlled') {
+            const dept = parsed.searchParams.get('department_id');
+            const filtered = parsed.searchParams.get('all_departments') === '1'
+                ? listRecords
+                : listRecords.filter(item => String(item.department_id ?? '') === String(dept ?? ''));
+            return response({ data: filtered, meta: { total: filtered.length, current_page: Number(parsed.searchParams.get('page') ?? 1), per_page: 10 } });
+        }
+        const record = listRecords.find(item => path.endsWith(`/${item.id}`)) ?? listRecords[0];
+        return response({ data: record, audits: [], related: [], approvals: [], reviews: [], review_adjustments: [], review_schedule: { status: 'current', next_review_date: record.effective_review_date, eligible_for_adjustment: Boolean(record.effective_review_date) } });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const wrapper = mount({ components: { ControlledDocumentsPage, LanguageSwitcher }, template: '<div><LanguageSwitcher /><ControlledDocumentsPage :endpoints="{ endpoint: \'/controlled\', contexts: \'/controlled/contexts\' }" csrf-token="sample-csrf" /></div>' }, { attachTo: document.body, global: { plugins: [createLocalization()] } });
+    await flushPromises();
+
+    // Defaults to all authorized departments and displays owner department + effective next review date columns.
+    expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.findAll('#controlled-type-filter option')[0].text()).toBe(en.controlledAllTypes);
+    expect(fetch.mock.calls.some(([url]) => {
+        const u = new URL(url, 'http://localhost');
+        return u.pathname === '/controlled' && u.searchParams.get('all_departments') === '1' && !u.searchParams.has('department_id');
+    })).toBe(true);
+    expect(wrapper.text()).toContain('XPPL-IT-SOP-0001');
+    expect(wrapper.text()).toContain('IT Department');
+    expect(wrapper.text()).toContain('29/02/2028');
+    expect(wrapper.text()).toContain(en.siteWideDepartment);
+
+    // Filter by specific department + search + status + type, open detail using document's actual department context, then return and confirm filters are preserved.
+    await wrapper.get('#controlled-context').setValue('7:15'); await flushPromises();
+    expect(fetch.mock.calls.some(([url]) => {
+        const u = new URL(url, 'http://localhost');
+        return u.pathname === '/controlled' && u.searchParams.get('department_id') === '15' && !u.searchParams.has('all_departments');
+    })).toBe(true);
+    await wrapper.get('#controlled-search').setValue('Backup');
+    await wrapper.get('#controlled-status-filter').setValue('current');
+    await wrapper.get('#controlled-type-filter').setValue('9');
+    await wrapper.get('form').trigger('submit'); await flushPromises();
+
+    await button(wrapper, 'XPPL-IT-SOP-0001').trigger('click'); await flushPromises();
+    const detailCall = fetch.mock.calls.find(([url]) => new URL(url, 'http://localhost').pathname === '/controlled/101');
+    const detailUrl = new URL(detailCall[0], 'http://localhost');
+    expect(detailUrl.searchParams.get('department_id')).toBe('15');
+    expect(detailUrl.searchParams.has('all_departments')).toBe(false);
+    expect(wrapper.text()).toContain('IT Department');
+
+    await wrapper.get('[data-page-back]').trigger('click'); await flushPromises();
+    expect(wrapper.get('#controlled-context').element.value).toBe('7:15');
+    expect(wrapper.get('#controlled-search').element.value).toBe('Backup');
+    expect(wrapper.get('#controlled-status-filter').element.value).toBe('current');
+    expect(wrapper.get('#controlled-type-filter').element.value).toBe('9');
+
+    // Creating from a department-filtered register initializes the owner department to that specific department.
+    await button(wrapper, en.controlledCreate).trigger('click'); await flushPromises();
+    expect(wrapper.get('#controlled-department').element.value).toBe('7:15');
+    await button(wrapper, en.uiCancel).trigger('click'); await flushPromises();
+
+    // Reset filters returns to default All authorized departments view and clears filters.
+    await wrapper.get('#controlled-reset-filters').trigger('click'); await flushPromises();
+    expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.get('#controlled-search').element.value).toBe('');
+    expect(wrapper.get('#controlled-status-filter').element.value).toBe('');
+    expect(wrapper.get('#controlled-type-filter').element.value).toBe('');
+
+    // Lao localization covers all new filter labels, department names, and reset action.
+    await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+    expect(wrapper.findAll('#controlled-context option')[0].text()).toBe(lo.reportAllUnits);
+    expect(wrapper.findAll('#controlled-type-filter option')[0].text()).toBe(lo.controlledAllTypes);
+    expect(wrapper.get('#controlled-reset-filters').text()).toBe(lo.controlledResetFilters);
+    expect(wrapper.text()).toContain('ພະແນກໄອທີ');
+});
+
+it('resets stale department and register filters when switching workspaces', async () => {
+    const siteA = { ...scope, key: '7:12', company_id: 4, site_id: 7, department_id: 12, department: { id: 12, name_en: 'Administration', name_lo: 'ບໍລິຫານ' } };
+    const siteB = { ...scope, key: '8:20', company_id: 4, site_id: 8, department_id: 20, department: { id: 20, name_en: 'Operations', name_lo: 'ປະຕິບັດການ' } };
+    const fetch = server({ contexts: [siteA, siteB] });
+    const wrapper = mount({ components: { ControlledDocuments }, props: { scope: Object, contexts: Array, departmentOptions: Array }, template: '<ControlledDocuments :scope="scope" :contexts="contexts" :department-options="departmentOptions" endpoint="/controlled" csrf-token="sample-csrf" />' }, {
+        props: { scope: siteA, contexts: [siteA], departmentOptions: [{ value: '7:12', label: 'Administration' }] },
+        attachTo: document.body, global: { plugins: [createLocalization()] },
+    });
+    await flushPromises();
+    await wrapper.get('#controlled-context').setValue('7:12');
+    await wrapper.get('#controlled-search').setValue('Old workspace query');
+    await wrapper.get('#controlled-status-filter').setValue('current');
+    await wrapper.setProps({ scope: siteB, contexts: [siteB], departmentOptions: [{ value: '8:20', label: 'Operations' }] });
+    await flushPromises();
+
+    expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.get('#controlled-search').element.value).toBe('');
+    expect(wrapper.get('#controlled-status-filter').element.value).toBe('');
+    expect(fetch.mock.calls.some(([url]) => {
+        const u = new URL(url, 'http://localhost');
+        return u.pathname === '/controlled' && u.searchParams.get('site_id') === '8' && u.searchParams.get('all_departments') === '1' && !u.searchParams.has('department_id');
+    })).toBe(true);
 });

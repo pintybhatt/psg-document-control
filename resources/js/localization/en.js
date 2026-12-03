@@ -636,6 +636,8 @@ export default {
     "controlledSaved": "Controlled document updated.",
     "controlledSearch": "Search code, number or bilingual title",
     "controlledAllStatuses": "All statuses",
+    "controlledAllTypes": "All document types",
+    "controlledResetFilters": "Reset filters",
     "controlledRevision": "Revision",
     "controlledType": "Document type",
     "controlledOwnerDepartment": "Document Owner Department",
