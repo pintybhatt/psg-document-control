@@ -34,6 +34,9 @@ const revoked = ref(false);
 const editor = ref(null);
 const editorElement = ref(null);
 const form = reactive({ code: '', name_en: '', name_lo: '', description_en: '', description_lo: '', active: true, category_id: '', register_key: 'incoming', register_ids: [], review_enabled: false, review_interval_months: '', review_baseline: '' });
+const retention = reactive({ policy: 'unconfigured', years: '', basis: '' });
+const retentionPolicies = computed(() => ['unconfigured', 'fixed', 'permanent'].map(value => ({ value, label: t(`retention-${value}`) })));
+const retentionBases = computed(() => [{ value: '', label: t('uiChoose') }, ...['registration_date', 'document_date'].map(value => ({ value, label: t(`retention-${value}`) }))]);
 const pending = ref(null);
 const confirmationOpen = ref(false);
 let controller;
@@ -44,6 +47,7 @@ const recordLabel = (kind, row) => kind === 'registers' ? registerLabel(row.regi
 const columns = kind => [
     { key: 'display_code', label: t('masterCode') }, { key: 'display_name', label: t('masterName') },
     ...(kind === 'types' ? [{ key: 'category_name', label: t('masterCategory') }, { key: 'register_names', label: t('masterRegisters') }] : []),
+    ...(kind === 'categories' ? [{ key: 'retention_policy', label: t('retentionPolicy') }] : []),
     { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') },
 ];
 const displayRows = kind => lists[kind].rows.map(row => ({ ...row, display_code: row.code ?? row.register_key, display_name: recordLabel(kind, row), category_name: label(row.category), register_names: lists.registers.rows.filter(register => row.register_ids?.includes(register.id)).map(register => registerLabel(register.register_key)).join(', '), status_key: !row.active ? 'inactive' : row.effective ? 'active' : 'blocked', status: t(!row.active ? 'rbacInactive' : row.effective ? 'rbacActive' : 'masterBlocked') }));
@@ -57,8 +61,8 @@ function url(endpoint, page = 1, perPage = 10) {
 function handleError(error) {
     if (error.name === 'AbortError') { return; }
     fields.value = error.fields ?? {};
-    errorKey.value = Object.values(fields.value).flat().find(value => /^(rbac|master)/.test(value)) ?? error.message ?? 'rbacRequestFailed';
-    if (!/^(rbac|master)/.test(errorKey.value)) { errorKey.value = 'rbacRequestFailed'; }
+    errorKey.value = Object.values(fields.value).flat().find(value => /^(rbac|master|retention)/.test(value)) ?? error.message ?? 'rbacRequestFailed';
+    if (!/^(rbac|master|retention)/.test(errorKey.value)) { errorKey.value = 'rbacRequestFailed'; }
     if ([401, 403, 419].includes(error.status)) {
         revoked.value = true; controller?.abort(); editor.value = null; confirmationOpen.value = false; pending.value = null;
         for (const kind of kinds) { Object.assign(lists[kind], { rows: [], total: 0, loading: false }); }
@@ -100,6 +104,8 @@ async function allOptions(kind, signal) {
 }
 async function openEditor(kind, row = null) {
     fields.value = {}; errorKey.value = ''; editor.value = { kind, id: row?.id ?? null };
+    Object.assign(retention, { policy: row?.retention_policy ?? 'unconfigured', years: row?.retention_years ?? '', basis: row?.retention_basis ?? '' });
+    editor.value.retention = { ...retention };
     Object.assign(form, { code: row?.code ?? '', name_en: row?.name_en ?? '', name_lo: row?.name_lo ?? '', description_en: row?.description_en ?? '', description_lo: row?.description_lo ?? '', active: row?.active ?? true, category_id: row?.category_id ?? '', register_ids: [...(row?.register_ids ?? [])], review_enabled: row?.review_enabled ?? false, review_interval_months: row?.review_interval_months ?? '', review_baseline: row?.review_baseline ?? '', register_key: row?.register_key ?? identities.find(key => !lists.registers.rows.some(item => item.register_key === key)) ?? 'incoming' });
     const signal = controller.signal;
     if (kind === 'types') {
@@ -127,6 +133,11 @@ async function save() {
             body.register_ids = [...form.register_ids];
             Object.assign(body, { review_enabled: form.review_enabled, review_interval_months: form.review_interval_months === '' ? null : Number(form.review_interval_months), review_baseline: form.review_baseline || null });
             if (!id) { body.category_id = form.category_id; }
+        }
+        if (kind === 'categories' && Object.keys(retention).some(field => retention[field] !== editor.value.retention[field])) {
+            body.retention_policy = retention.policy;
+            body.retention_years = retention.policy === 'fixed' && retention.years !== '' ? Number(retention.years) : null;
+            body.retention_basis = retention.policy === 'fixed' ? retention.basis || null : null;
         }
     }
     saving.value = true; errorKey.value = ''; fields.value = {};
@@ -171,6 +182,7 @@ onBeforeUnmount(() => controller?.abort());
                 <UiButton v-if="canManage && (kind !== 'registers' || lists.registers.total < 3)" :disabled="saving || lists[kind].loading || optionsLoading" @click="openEditor(kind)">{{ t('masterCreate') }} · {{ t(`master-${kind}`) }}</UiButton>
             </div>
             <DataTable v-model:page="lists[kind].page" :rows="displayRows(kind)" :columns="columns(kind)" :caption="t(`master-${kind}`)" :loading="lists[kind].loading" server-side :total="lists[kind].total" :per-page="10" @change="loadList(kind)">
+                <template #cell-retention_policy="{ row }">{{ t(`retention-${row.retention_policy ?? 'unconfigured'}`) }}</template>
                 <template #cell-status="{ row }"><StatusBadge :status="!row.active ? 'inactive' : row.effective ? 'effective' : 'pending'" :label="row.status" /></template>
                 <template #cell-actions="{ row }"><div class="flex flex-wrap gap-2">
                     <IconButton :action="canManage ? 'edit' : 'view'" :label="t(canManage ? 'rbacEdit' : 'rbacDetails')" :disabled="saving || optionsLoading" @click="openEditor(kind, row)" />
@@ -194,6 +206,16 @@ onBeforeUnmount(() => controller?.abort());
                 <TextareaInput v-model="form.description_lo" :label="t('masterDescriptionLo')" :readonly="!canManage" :error-key="fieldError('description_lo')" lang="lo" maxlength="2000" />
                 <div class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:col-span-2"><CheckboxInput v-model="form.active" :label="t('rbacActive')" :disabled="!canManage || saving" :error-key="fieldError('active')" /></div>
             </div>
+            <fieldset v-if="editor.kind === 'categories'" :disabled="!canManage || saving" class="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 p-4 sm:grid-cols-2">
+                <legend class="px-2 text-sm font-semibold">{{ t('retentionTitle') }}</legend>
+                <p class="text-sm text-slate-600 sm:col-span-2">{{ t('retentionPolicyHelp') }}</p>
+                <div class="sm:col-span-2"><SelectInput id="master-retention-policy" v-model="retention.policy" :label="t('retentionPolicy')" :options="retentionPolicies" :error-key="fieldError('retention_policy')" required /></div>
+                <template v-if="retention.policy === 'fixed'">
+                    <TextInput id="master-retention-years" v-model="retention.years" type="number" min="1" max="999" :label="t('retentionYears')" :error-key="fieldError('retention_years')" required />
+                    <SelectInput id="master-retention-basis" v-model="retention.basis" :label="t('retentionBasis')" :options="retentionBases" :error-key="fieldError('retention_basis')" required />
+                    <p v-if="retention.basis === 'document_date'" class="text-sm text-slate-600 sm:col-span-2">{{ t('retentionDocumentDateHelp') }}</p>
+                </template>
+            </fieldset>
             <fieldset v-if="editor.kind === 'types'" :disabled="!canManage || saving || optionsLoading" class="rounded-xl border border-slate-200 p-4">
                 <legend class="px-2 text-sm font-semibold">{{ t('adminTypeApplicability') }}</legend>
                 <p v-if="!optionsLoading && !registerOptions.length" class="text-sm text-slate-500">{{ t('masterConfigureRegisters') }}</p>

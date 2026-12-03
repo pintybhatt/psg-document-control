@@ -17,7 +17,7 @@ enableAutoUnmount(afterEach);
 beforeEach(() => localStorage.clear());
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 function response(data, status = 200) { return { ok: status < 400, status, json: async () => structuredClone(data) }; }
-function server({ registered = false, released = false, mutationError = null, detailError = null, approvalEntries = [], reviewEntries = [], xppl = false, contexts = [scope], people = [{ id: 5, name: 'Example owner' }], defaultCustodianId = 5, automatic = null, storage = false, hasAttachment = false, uploadFailures = 0 } = {}) {
+function server({ registered = false, released = false, mutationError = null, detailError = null, approvalEntries = [], reviewEntries = [], xppl = false, contexts = [scope], people = [{ id: 5, name: 'Example owner' }], defaultCustodianId = 5, automatic = null, storage = false, hasAttachment = false, uploadFailures = 0, retention = null } = {}) {
     let record = structuredClone(draft);
     if (storage) { record.storage_url = '/storage/controlled/1'; }
     const files = { 11: hasAttachment ? [{ id: 'attachment-r00', versions: [{ id: 'version-r00', version: 1, original_name: 'original-r00.pdf', mime_type: 'application/pdf', size: 100, previewable: true }] }] : [], 12: [] };
@@ -44,7 +44,7 @@ function server({ registered = false, released = false, mutationError = null, de
         if (path.endsWith('/contexts')) { return response({ data: contexts.map(item => ({ ...item, company: { name_en: 'Example company' }, site: { name_en: 'Example site' } })) }); }
         if (path.endsWith('/lookups')) { return response({ data: [{ ...type, automatic_numbering: automatic }], people, default_custodian_id: defaultCustodianId }); }
         if (method === 'GET' && path === '/controlled') { return response({ data: new URL(url, 'http://localhost').searchParams.get('status') === 'current' ? [{ ...record, id: 2, document_code: 'XPPL/SOP/REPLACEMENT' }] : [record], meta: { total: 1 } }); }
-        if (method === 'GET') { return detailError ? response(detailError.body, detailError.status) : response({ data: record, audits: [{ id: 1, action: 'created', actor_id: 5, created_at: '2026-10-26T10:00:00Z' }], related: [], approvals, reviews }); }
+        if (method === 'GET') { return detailError ? response(detailError.body, detailError.status) : response({ data: record, audits: [{ id: 1, action: 'created', actor_id: 5, created_at: '2026-10-26T10:00:00Z' }], related: [], approvals, reviews, retention }); }
         if (mutationError) { return response(mutationError.body, mutationError.status); }
         const body = JSON.parse(options.body);
         if (path.endsWith('/reviews')) { reviews.push({ id: reviews.length + 1, revision_id: 11, actor_id: 5, recorded_at: '2026-10-28T10:00:00Z', next_review_date: '2027-10-28', ...body }); }
@@ -123,6 +123,16 @@ it('shows revision-specific history to readers without mutation controls', async
     expect(wrapper.text()).toContain('Reviewed content');
     expect(wrapper.text()).not.toContain('Other revision');
     expect(wrapper.findAll('button').some(item => item.text() === en['controlledAction-approvals'])).toBe(false);
+});
+
+it('shows readers the retention eligibility date and its informational meaning', async () => {
+    server({ released: true, retention: { policy: 'fixed', status: 'eligibility_reached', years: 1, basis: 'document_date', commencement_date: '2026-10-25', eligibility_date: '2027-10-25' } });
+    const wrapper = await render({ ...scope, permissions: [] }); await show(wrapper);
+    expect(wrapper.text()).toContain(en['retention-eligibility_reached']);
+    expect(wrapper.text()).toContain(en.retentionEligibilityHelp);
+    expect(wrapper.text()).toContain('25/10/2027');
+    await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+    expect(wrapper.text()).toContain(lo['retention-eligibility_reached']);
 });
 
 it('creates drafts with bilingual metadata, exact unit, CSRF and display dates without numbers', async () => {

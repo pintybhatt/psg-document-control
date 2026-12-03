@@ -20,7 +20,7 @@ class ControlledDocument extends Model implements FormalNumberedRegistration
     {
         static::updating(function (self $record): void {
             if ($record->isDirty(['id', 'scope_id', 'profile_id', 'register_id', 'created_by'])
-                || ($record->getRawOriginal('registered_at') !== null && $record->isDirty(['document_code', 'type_id', 'internal_number', 'registered_at', 'registered_by']))) {
+                || ($record->getRawOriginal('registered_at') !== null && $record->isDirty(['document_code', 'type_id', 'internal_number', 'registered_at', 'registered_by', 'retention_snapshot']))) {
                 throw ValidationException::withMessages(['controlled' => 'controlledImmutable']);
             }
         });
@@ -86,6 +86,6 @@ class ControlledDocument extends Model implements FormalNumberedRegistration
 
     protected function casts(): array
     {
-        return ['registered_at' => 'datetime', 'lock_version' => 'integer'];
+        return ['registered_at' => 'datetime', 'lock_version' => 'integer', 'retention_snapshot' => 'array'];
     }
 }

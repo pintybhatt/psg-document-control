@@ -200,6 +200,7 @@ class ManageOutgoingCorrespondence
                     app(DocumentApprovals::class)->requireApproved($actor, $record);
                     $record->fill(['status' => 'registered', 'internal_number' => $internalNumber, 'official_number' => $officialNumber,
                         'registered_by' => $actor->id, 'registered_at' => now(), 'updated_by' => $actor->id]);
+                    $record->retention_snapshot = DocumentRetention::capture($record);
                     if (! $record->save()) {
                         throw new LogicException('Outgoing registration persistence cancelled.');
                     }

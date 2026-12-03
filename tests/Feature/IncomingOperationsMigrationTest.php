@@ -40,11 +40,14 @@ class IncomingOperationsMigrationTest extends TestCase
             $this->artisan('migrate:rollback', ['--step' => DB::table('migrations')->where('migration', '>=', '2026_10_26_031455_create_incoming_operations_tables')->count(), '--force' => true, '--no-interaction' => true])->assertExitCode(0);
             $this->assertFalse(Schema::hasTable('incoming_correspondence_operations'));
             $this->assertFalse(Schema::hasColumn('incoming_correspondences', 'channel'));
+            $this->assertFalse(Schema::hasColumn('incoming_correspondences', 'retention_snapshot'));
             $before = $record->fresh()->getRawOriginal();
             $this->artisan('migrate', ['--force' => true, '--no-interaction' => true])->assertExitCode(0);
-            $this->assertSame($before, array_diff_key($record->fresh()->getRawOriginal(), ['channel' => true, 'document_revision' => true]));
-            $this->assertNull($record->fresh()->channel);
-            $this->assertNull($record->fresh()->document_revision);
+            $after = $record->fresh()->getRawOriginal();
+            $this->assertSame($before, array_diff_key($after, ['channel' => true, 'document_revision' => true, 'retention_snapshot' => true]));
+            $this->assertNull($after['channel']);
+            $this->assertNull($after['document_revision']);
+            $this->assertNull($after['retention_snapshot']);
             $this->assertDatabaseCount('incoming_operation_audits', 0);
             try {
                 DB::table('incoming_correspondences')->where('id', $record->id)->update(['internal_number' => 'FORGED']);

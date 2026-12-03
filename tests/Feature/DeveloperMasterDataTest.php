@@ -361,6 +361,28 @@ class DeveloperMasterDataTest extends TestCase
         }
     }
 
+    public function test_optional_category_retention_round_trips_without_legacy_import_overwriting_it(): void
+    {
+        $actor = User::factory()->create();
+        $legacy = $this->package();
+        $configured = $legacy;
+        $policy = ['retention_policy' => 'fixed', 'retention_years' => 3, 'retention_basis' => 'registration_date'];
+        $configured['categories'][0] += $policy;
+        $this->master()->import($configured, $actor, false);
+
+        $exported = $this->master()->export('XPPL');
+        foreach ($policy as $field => $value) {
+            $this->assertSame($value, $exported['categories'][0][$field]);
+        }
+        $this->assertSame(['skip'], array_unique(array_column($this->master()->import($exported, null, false), 'action')));
+        $this->assertSame(['skip'], array_unique(array_column($this->master()->import($legacy, null, false), 'action')));
+        $this->assertSame($exported, $this->master()->export('XPPL'));
+
+        $configured['categories'][0]['retention_years'] = 0;
+        $this->expectException(ValidationException::class);
+        $this->master()->import($configured, $actor, false);
+    }
+
     public function test_commands_dry_run_import_and_export_and_refuse_other_environments(): void
     {
         $actor = User::factory()->create();

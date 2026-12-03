@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
 import { createJsonClient } from '../utilities/jsonClient.js';
 import { useLocalization } from '../localization/index.js';
+import DocumentRetentionDetails from './DocumentRetentionDetails.vue';
 import TextInput from './ui/TextInput.vue';
 import TextareaInput from './ui/TextareaInput.vue';
 import SelectInput from './ui/SelectInput.vue';
@@ -168,7 +169,7 @@ async function show(row) {
     clearSelectedFile(); attachmentRevisionId.value = null;
     const signal = controller.signal;
     detail.value = null; audits.value = []; related.value = []; editing.value = false; action.value = ''; error.value = ''; fields.value = {}; loading.value = true;
-    try { const result = await request(url(`/${row.id}`), { signal }); if (!signal.aborted) { detail.value = result.data; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; await nextTick(); document.getElementById('controlled-detail-title')?.focus(); } }
+    try { const result = await request(url(`/${row.id}`), { signal }); if (!signal.aborted) { detail.value = { ...result.data, retention: result.retention }; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; await nextTick(); document.getElementById('controlled-detail-title')?.focus(); } }
     catch (failure) { if (!signal.aborted) { fail(failure); } }
     finally { if (!signal.aborted) { loading.value = false; } }
 }
@@ -362,6 +363,7 @@ onBeforeUnmount(() => controller?.abort());
                 <div><dt class="text-sm text-slate-600">{{ t('controlledAuthoritative') }}</dt><dd class="font-semibold">{{ authoritative ? `${authoritative.full_identifier || authoritative.identifier} · ${language === 'lo' ? authoritative.title_lo || authoritative.title_en : authoritative.title_en}` : t('controlledNoAuthority') }}</dd></div>
             </dl>
             <DocumentApprovalPanel v-if="execution" :execution="execution" :scope="scope" :csrf-token="csrfToken" kind="controlled" @failure="fail" @saved="show(detail)" />
+            <DocumentRetentionDetails v-if="detail.retention" :retention="detail.retention" />
             <p v-if="authoritative" class="text-sm">{{ t('controlledNextReview') }}: {{ formatDate(nextReview) }}</p>
             <div v-if="!action" class="flex flex-wrap gap-3">
                 <UiButton v-if="authoritative && can('controlled.reviews.record')" variant="secondary" :disabled="saving || loading || attachmentBusy" @click="beginAction('reviews')">{{ t('controlledAction-reviews') }}</UiButton>

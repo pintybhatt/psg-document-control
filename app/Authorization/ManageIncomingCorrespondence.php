@@ -149,6 +149,7 @@ class ManageIncomingCorrespondence
                 $record->internal_number = $number;
                 $record->registered_by = $actor->id;
                 $record->registered_at = now();
+                $record->retention_snapshot = DocumentRetention::capture($record);
                 $record->updated_by = $actor->id;
                 if (! $record->save()) {
                     throw new LogicException('Registration persistence cancelled.');

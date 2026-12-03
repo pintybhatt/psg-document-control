@@ -49,6 +49,9 @@ class DeveloperMasterData
                         $row['category_code'] = $record->category->code;
                         $row['register_keys'] = $record->registers->map(fn (RegisterConfiguration $register): string => $register->register_key->value)->sort()->values()->all();
                     }
+                    if ($kind === 'categories' && $record->retention_policy !== 'unconfigured') {
+                        $row += $record->only(DocumentRetention::FIELDS);
+                    }
 
                     return $row;
                 })->all();
@@ -88,7 +91,7 @@ class DeveloperMasterData
         }
         foreach (['categories', 'registers', 'types', 'numbering'] as $kind) {
             $fields = match ($kind) {
-                'categories' => 'scope,code,name_en,name_lo,description_en,description_lo,active',
+                'categories' => 'scope,code,name_en,name_lo,description_en,description_lo,active,'.implode(',', DocumentRetention::FIELDS),
                 'registers' => 'scope,register_key,description_en,description_lo,active',
                 'types' => 'scope,code,name_en,name_lo,description_en,description_lo,active,category_code,register_keys,review_enabled,review_interval_months,review_baseline',
                 'numbering' => 'scope,register_key,purpose,reset_policy,prefix,padding,format,active',
@@ -148,6 +151,9 @@ class DeveloperMasterData
             foreach ($data[$kind] as $index => $row) {
                 if (! in_array($row['scope'], $data['scopes'], true)) {
                     $errors[$kind.'.'.$index] = 'Invalid reference: authorization scope is missing.';
+                }
+                if ($kind === 'categories') {
+                    DocumentRetention::configuration($row);
                 }
                 if ($kind === 'types') {
                     if ($row['review_enabled'] && (! $row['review_interval_months'] || $row['review_baseline'] !== 'completion_date')) {
@@ -256,6 +262,9 @@ class DeveloperMasterData
                 $scope = $scopes[$row['scope']];
                 $attributes = $row;
                 unset($attributes['scope'], $attributes['category_code'], $attributes['register_keys']);
+                if ($kind === 'categories' && array_intersect(DocumentRetention::FIELDS, array_keys($row)) !== []) {
+                    $attributes += ['retention_years' => null, 'retention_basis' => null];
+                }
                 $field = $kind === 'registers' ? 'register_key' : 'code';
                 if ($kind === 'types') {
                     $attributes['category_id'] = $records['categories'][$row['scope'].'/'.$row['category_code']]?->id;

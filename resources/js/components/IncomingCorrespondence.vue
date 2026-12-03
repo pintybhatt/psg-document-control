@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
 import StatusBadge from './ui/StatusBadge.vue';
 import PdfPreviewDialog from './ui/PdfPreviewDialog.vue';
+import DocumentRetentionDetails from './DocumentRetentionDetails.vue';
 import UiButton from './ui/UiButton.vue';
 import PageBackButton from './ui/PageBackButton.vue';
 import ExportActions from './ui/ExportActions.vue';
@@ -272,6 +273,7 @@ onBeforeUnmount(() => controller?.abort());
                 <div v-if="detail.registered_at"><dt class="text-sm text-slate-600">{{ t('incomingRegisteredAt') }}</dt><dd>{{ formatDateTime(detail.registered_at) }}<p class="text-sm text-slate-600">{{ t('correspondenceRegistrationDateHelp') }}</p></dd></div>
                 <div v-if="detail.registered_by"><dt class="text-sm text-slate-600">{{ t('incomingRegisteredBy') }}</dt><dd>{{ detail.registered_by }}</dd></div>
             </dl></details>
+            <DocumentRetentionDetails v-if="handling?.retention" :retention="handling.retention" />
             <p v-if="detail.status === 'registered'" class="text-sm text-slate-600">{{ t('correspondenceProtectedIdentity') }}</p>
             <IncomingOperations v-if="detail.status === 'registered'" :key="detail.id" :record="detail" :scope="scope" :endpoint="endpoint" :csrf-token="csrfToken" :history="handling?.history ?? []" :related="handling?.related ?? []" :responsible-user="handling?.responsible_user" :responsible-department="handling?.responsible_department" @failure="fail" @saved="operationSaved" @open-related="show" />
             <section v-if="handling?.related_outgoing?.length" class="flex flex-col gap-2 border-t border-slate-200 pt-4">

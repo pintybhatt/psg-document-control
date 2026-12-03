@@ -81,6 +81,6 @@ class OutgoingCorrespondence extends Model implements FormalNumberedRegistration
 
     protected function casts(): array
     {
-        return ['document_date' => 'date', 'registered_at' => 'datetime'];
+        return ['document_date' => 'date', 'registered_at' => 'datetime', 'retention_snapshot' => 'array'];
     }
 }

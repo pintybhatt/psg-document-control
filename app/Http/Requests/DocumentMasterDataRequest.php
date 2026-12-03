@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Authorization\DocumentResourceType;
+use App\Authorization\DocumentRetention;
 use App\Authorization\ManageDocumentMasterData;
 use Illuminate\Validation\Rule;
 
@@ -20,6 +21,9 @@ class DocumentMasterDataRequest extends RbacScopeRequest
         $creating = $this->isMethod('POST');
         $required = $creating ? 'required' : 'sometimes';
         $kind = $this->route('kind');
+        if ($this->hasAny(DocumentRetention::FIELDS)) {
+            $rules += $kind === 'categories' ? DocumentRetention::rules() : array_fill_keys(DocumentRetention::FIELDS, ['prohibited']);
+        }
         $scope = $this->scopeForValidation();
         $table = app(ManageDocumentMasterData::class)->query($kind, $scope)->getModel()->getTable();
         $rules += [
@@ -54,5 +58,10 @@ class DocumentMasterDataRequest extends RbacScopeRequest
         }
 
         return $rules;
+    }
+
+    public function messages(): array
+    {
+        return parent::messages() + array_fill_keys(['required_if', 'prohibited_unless', 'between'], 'retentionInvalid');
     }
 }

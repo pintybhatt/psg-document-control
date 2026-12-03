@@ -123,6 +123,24 @@ describe('document master-data administration', () => {
         expect(swalText()).toContain('Document master data saved.');
     });
 
+    it('shows the configured category policy and only submits period and basis for fixed retention', async () => {
+        const fetch = server({ rows: { categories: [{ ...category, retention_policy: 'fixed', retention_years: 7, retention_basis: 'registration_date' }] } });
+        const wrapper = await render();
+        expect(section(wrapper, 'categories').text()).toContain('Fixed retention period');
+        await button(section(wrapper, 'categories'), 'Edit').trigger('click');
+        expect(wrapper.get('#master-retention-years').element.value).toBe('7');
+        expect(wrapper.get('#master-retention-basis').element.value).toBe('registration_date');
+        await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+        expect(wrapper.text()).toContain('ນະໂຍບາຍການເກັບຮັກສາ');
+        await wrapper.get('#master-retention-policy').setValue('permanent');
+        expect(wrapper.find('#master-retention-years').exists()).toBe(false);
+        expect(wrapper.find('#master-retention-basis').exists()).toBe(false);
+        await wrapper.get('form').trigger('submit');
+        await flushPromises();
+        const [, options] = fetch.mock.calls.find(([url, options]) => url === '/md/categories/1' && options.method === 'PATCH');
+        expect(JSON.parse(options.body)).toMatchObject({ retention_policy: 'permanent', retention_years: null, retention_basis: null });
+    });
+
     it('creates a type with an explicit category and applicable registers and protects category ownership during edits', async () => {
         const fetch = server();
         const wrapper = await render();

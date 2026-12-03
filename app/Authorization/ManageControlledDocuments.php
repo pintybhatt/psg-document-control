@@ -242,6 +242,7 @@ class ManageControlledDocuments
                     $record->document_code = $number;
                 }
                 $record->fill(['internal_number' => $number, 'registered_at' => now(), 'registered_by' => $actor->id]);
+                $record->retention_snapshot = DocumentRetention::capture($record);
                 $this->touch($record, $actor);
                 $this->audit($actor, $record, null, 'registered', null, $automatic ? ['document_code', 'internal_number', 'registered_at', 'registered_by'] : ['internal_number', 'registered_at', 'registered_by']);
 
