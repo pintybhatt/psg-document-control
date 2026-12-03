@@ -66,13 +66,13 @@ class DeveloperMasterData
             })->all();
         $data['policies'] = DB::table('xppl_numbering_policies')->where('company_id', $company->id)->exists() ? ['controlled'] : [];
         $data['policies'] = [...$data['policies'], ...DB::table('xppl_correspondence_policies')->where('company_id', $company->id)->orderBy('register_kind')->pluck('register_kind')->all()];
-        $this->validate($data);
+        $this->validate($data, forImport: false);
 
         return $data;
     }
 
     /** @param array<string, mixed> $data */
-    public function validate(array $data): void
+    public function validate(array $data, bool $forImport = true): void
     {
         $named = ['required', 'array:code,name_en,name_lo,active'];
         $rules = ['schema_version' => ['required', 'integer', 'in:1'], 'company' => $named,
@@ -114,6 +114,7 @@ class DeveloperMasterData
         if (array_diff(array_keys($data), ['schema_version', 'company', 'sites', 'departments', 'scopes', 'categories', 'registers', 'types', 'numbering', 'policies'])) {
             throw new RuntimeException('Unknown package fields; operational data is not accepted.');
         }
+        $requiresOfficialOutgoingFormat = $forImport && in_array('outgoing', $data['policies'], true);
         $seen = [];
         $errors = [];
         foreach (['sites', 'departments', 'categories', 'registers', 'types', 'numbering'] as $kind) {
@@ -166,10 +167,14 @@ class DeveloperMasterData
                 }
                 if ($kind === 'numbering') {
                     Validator::make($row, NumberingFormat::rules() + ['active' => ['required', 'boolean']])->validate();
-                    NumberingFormat::validateResetPolicy($row['format'], NumberingResetPolicy::from($row['reset_policy']));
+                    $resetPolicy = NumberingResetPolicy::from($row['reset_policy']);
+                    NumberingFormat::validateResetPolicy($row['format'], $resetPolicy);
                     NumberingFormat::render($row['prefix'], (int) $row['padding'], 9999, NumberingFormat::MAX_SEQUENCE, $row['format']);
                     if (! isset($seen['registers'][$row['scope'].'/'.$row['register_key']]) || ($row['purpose'] === 'official_outgoing' && $row['register_key'] !== 'outgoing')) {
                         $errors['numbering.'.$index] = 'Invalid reference: numbering register/purpose.';
+                    } elseif ($requiresOfficialOutgoingFormat && $row['purpose'] === 'official_outgoing'
+                        && (! $row['active'] || ! XpplNumbering::supportsOfficialOutgoingFormat($resetPolicy, $row['prefix'], (int) $row['padding'], $row['format']))) {
+                        $errors['numbering.'.$index] = 'Active XPPL outgoing policy requires an active annual official series with four-digit padding and format '.XpplNumbering::OFFICIAL_OUTGOING_PATTERN.'.';
                     }
                     if (isset($seen['prefixes'][$row['prefix']])) {
                         $errors['numbering.'.$index.'.prefix'] = 'Duplicate numbering prefix.';

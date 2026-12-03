@@ -16,6 +16,7 @@ use App\Models\Department;
 use App\Models\DocumentCategory;
 use App\Models\DocumentType;
 use App\Models\IncomingCorrespondence;
+use App\Models\NumberingSeries;
 use App\Models\OrganizationMembership;
 use App\Models\OutgoingCorrespondence;
 use App\Models\RegisterConfiguration;
@@ -216,6 +217,35 @@ class XpplNumberingTest extends TestCase
         $this->assertSame($ltr->id, $draft->fresh()->type_id);
     }
 
+    #[TestWith(['RPT', 'XPPL-OUT-26-0001'])]
+    #[TestWith(['LTR', 'XPPL-ADM-LTR-26-0001'])]
+    public function test_outgoing_policy_creates_a_compatible_official_series_at_first_registration(string $firstType, string $firstOfficialNumber): void
+    {
+        $this->setupCompany();
+        $site = $this->site('ADM', $firstType, true, false);
+        app(XpplNumbering::class)->activatePolicy($this->actor, $this->companyScope, ['register_kind' => 'outgoing', 'confirm' => true]);
+        $this->assertDatabaseCount('numbering_series', 0);
+
+        $manager = app(ManageOutgoingCorrespondence::class);
+        $first = $manager->register($this->actor, $site['scope'], (string) $this->outgoingDraft($site)->id);
+        $this->assertSame('XPPL-OUT-2026-0001', $first->internal_number);
+        $this->assertSame($firstOfficialNumber, $first->official_number);
+        $series = NumberingSeries::query()->where('purpose', 'official_outgoing')->sole();
+        $configuration = $series->configurations()->sole();
+        $this->assertSame('annual', $series->reset_policy->value);
+        $this->assertSame('XPPL/DCMS/OUTGOING/'.$series->register_id.'/OFFICIAL_OUTGOING', $configuration->prefix);
+        $this->assertSame(4, $configuration->padding);
+        $this->assertSame(['pattern' => 'XPPL-OUT-{year2}-{sequence}'], $configuration->format);
+        $this->assertDatabaseMissing('numbering_namespaces', ['prefix' => 'XPPL-OUT']);
+
+        $memo = DocumentType::factory()->create(['scope_id' => $series->scope_id, 'category_id' => $site['type']->category_id, 'code' => 'MEM']);
+        $memo->registers()->attach($series->register_id, ['scope_id' => $series->scope_id]);
+        $second = $manager->register($this->actor, $site['scope'], (string) $this->outgoingDraft(array_replace($site, ['type_id' => $memo->id]))->id);
+        $this->assertSame('XPPL-OUT-2026-0002', $second->internal_number);
+        $this->assertSame('XPPL-OUT-26-0002', $second->official_number);
+        $this->assertTrue($configuration->is($series->configurations()->sole()));
+    }
+
     public function test_outgoing_policy_registers_reports_and_drawings_with_shared_official_numbers_and_preserves_letters(): void
     {
         $this->setupCompany();
@@ -232,6 +262,10 @@ class XpplNumberingTest extends TestCase
         $incomingOnly = DocumentType::factory()->create(['scope_id' => $scope->id, 'category_id' => $site['type']->category_id]);
         $incomingOnly->registers()->attach($incoming->id, ['scope_id' => $scope->id]);
         $this->site('ENG', 'RPT', true, false);
+        $prefix = 'XPPL/DCMS/OUTGOING/'.$register->id.'/OFFICIAL_OUTGOING';
+        $series = app(ManageNumbering::class)->save($this->actor, $scope, ['register_id' => $register->id, 'purpose' => 'official_outgoing',
+            'reset_policy' => 'annual', 'prefix' => $prefix, 'padding' => 4, 'active' => true]);
+        $original = $series->currentConfiguration;
         app(XpplNumbering::class)->activatePolicy($this->actor, $this->companyScope, ['register_kind' => 'outgoing', 'confirm' => true]);
         $query = '?'.http_build_query(['company_id' => $scope->company_id, 'site_id' => $scope->site_id, 'department_id' => $site['department_id']]);
 
@@ -248,19 +282,24 @@ class XpplNumberingTest extends TestCase
         $this->postJson('/api/v1/outgoing-correspondence/'.$id.'/register'.$query)->assertUnprocessable()->assertJsonPath('errors.outgoing.0', 'outgoingOfficialNumberingUnavailable');
         $this->assertDatabaseCount('issued_document_numbers', 0);
         $this->assertDatabaseCount('xppl_numbering_namespaces', 0);
-        app(ManageNumbering::class)->save($this->actor, $scope, ['register_id' => $register->id, 'purpose' => 'official_outgoing',
-            'reset_policy' => 'annual', 'prefix' => 'XPPL-OUT', 'padding' => 4, 'format' => ['pattern' => '{prefix}-{year2}-{sequence}'], 'active' => true]);
+        $letterRecord = app(ManageOutgoingCorrespondence::class)->register($this->actor, $site['scope'], (string) $this->outgoingDraft(array_replace($site, ['type_id' => $letter->id]))->id);
+        $this->assertSame('XPPL-ADM-LTR-26-0001', $letterRecord->official_number);
+        $counters = DB::table('numbering_counters')->orderBy('series_id')->get()->all();
+        $this->patchJson('/api/v1/numbering-series/'.$series->id, $this->scopeData($scope) + [
+            'prefix' => $prefix, 'padding' => 4, 'format' => ['pattern' => 'XPPL-OUT-{year2}-{sequence}'], 'active' => true,
+        ])->assertOk()->assertJsonPath('data.id', $series->id)->assertJsonPath('data.configuration.version', 2);
+        $this->assertEquals($counters, DB::table('numbering_counters')->orderBy('series_id')->get()->all());
+        $this->assertNull($original->fresh()->format);
+        $this->assertDatabaseHas('issued_document_numbers', ['series_id' => $series->id, 'configuration_id' => $original->id, 'number' => $letterRecord->official_number]);
         DB::beginTransaction();
         app(ManageOutgoingCorrespondence::class)->register($this->actor, $site['scope'], (string) $id);
         DB::rollBack();
         $this->assertDatabaseHas('outgoing_correspondences', ['id' => $id, 'status' => 'draft', 'official_number' => null, 'internal_number' => null]);
-        $this->assertDatabaseCount('issued_document_numbers', 0);
-        $this->assertDatabaseCount('numbering_counters', 0);
+        $this->assertDatabaseCount('issued_document_numbers', 2);
+        $this->assertEquals($counters, DB::table('numbering_counters')->orderBy('series_id')->get()->all());
         $this->postJson('/api/v1/outgoing-correspondence/'.$id.'/register'.$query)->assertOk()
-            ->assertJsonPath('data.official_number', 'XPPL-OUT-26-0001')->assertJsonPath('data.internal_number', 'XPPL-OUT-2026-0001');
-        $this->postJson('/api/v1/outgoing-correspondence/'.$id.'/register'.$query)->assertOk()->assertJsonPath('data.official_number', 'XPPL-OUT-26-0001');
-        $letterRecord = app(ManageOutgoingCorrespondence::class)->register($this->actor, $site['scope'], (string) $this->outgoingDraft(array_replace($site, ['type_id' => $letter->id]))->id);
-        $this->assertSame('XPPL-ADM-LTR-26-0001', $letterRecord->official_number);
+            ->assertJsonPath('data.official_number', 'XPPL-OUT-26-0002')->assertJsonPath('data.internal_number', 'XPPL-OUT-2026-0002');
+        $this->postJson('/api/v1/outgoing-correspondence/'.$id.'/register'.$query)->assertOk()->assertJsonPath('data.official_number', 'XPPL-OUT-26-0002');
         $drawing = DocumentType::factory()->create(['scope_id' => $scope->id, 'category_id' => $site['type']->category_id, 'code' => 'DRW']);
         $drawing->registers()->attach($register->id, ['scope_id' => $scope->id]);
         $drawingDraft = $this->outgoingDraft(array_replace($site, ['type_id' => $drawing->id]));

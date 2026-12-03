@@ -153,8 +153,9 @@ class ManageOutgoingCorrespondence
                 $officialSupport = app(ManageNumbering::class)->forCorrespondencePolicy($actor, $scope, 'outgoing', NumberingPurpose::OfficialOutgoing);
                 if ($draft->type->code !== 'LTR') {
                     $configuration = $officialSupport->currentConfiguration;
-                    if (! $configuration?->active || $officialSupport->reset_policy !== NumberingResetPolicy::Annual || $configuration->padding !== 4
-                        || str_replace('{prefix}', $configuration->prefix, $configuration->format['pattern'] ?? '') !== 'XPPL-OUT-{year2}-{sequence}') {
+                    if (! $configuration?->active || ! XpplNumbering::supportsOfficialOutgoingFormat(
+                        $officialSupport->reset_policy, $configuration->prefix, $configuration->padding, $configuration->format
+                    )) {
                         throw ValidationException::withMessages(['outgoing' => 'outgoingOfficialNumberingUnavailable']);
                     }
                 }
