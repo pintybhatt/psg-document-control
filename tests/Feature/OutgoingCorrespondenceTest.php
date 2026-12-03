@@ -25,6 +25,7 @@ use App\Models\UserRoleAssignment;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Concerns\InteractsWithRbac;
 use Tests\TestCase;
@@ -354,5 +355,178 @@ class OutgoingCorrespondenceTest extends TestCase
         $this->getJson($this->url($scope).'&search=Unique%20search')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.subject', 'Unique search subject');
         $this->getJson($this->url($scope).'&search=Example%20recipient')->assertOk()->assertJsonPath('meta.total', 2);
         $this->getJson($this->url($scope).'&search=No%20matching%20document')->assertOk()->assertJsonPath('meta.total', 0)->assertJsonPath('data', []);
+    }
+
+    public function test_all_authorized_departments_listing_enforces_scope_confidentiality_and_preserves_single_department_rules(): void
+    {
+        [$actor, $scope, , $type] = $this->fixture();
+        $site = $scope->site;
+        $it = Department::factory()->for($site)->create(['code' => 'IT', 'name_en' => 'IT Department', 'name_lo' => 'ພະແນກໄອທີ']);
+        $adm = Department::factory()->for($site)->create(['code' => 'ADM', 'name_en' => 'Administration', 'name_lo' => 'ພະແນກບໍລິຫານ']);
+        $actor->memberships()->sole()->update(['all_departments' => true]);
+
+        $siteDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['subject' => 'Site-wide outgoing']))->assertCreated()->json('data');
+        $itDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['department_id' => $it->id, 'subject' => 'IT outgoing']))->assertCreated()->json('data');
+        $admDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['department_id' => $adm->id, 'subject' => 'ADM outgoing']))->assertCreated()->json('data');
+
+        $admin = User::factory()->create();
+        UserRoleAssignment::query()->create(['user_id' => $admin->id, 'role_id' => Role::query()->where('code', Role::SYSTEM_ADMINISTRATOR_CODE)->value('id'), 'scope_id' => AuthorizationScope::context('global')->id, 'active' => true]);
+        $this->signIn($admin);
+        $secretItDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['department_id' => $it->id, 'subject' => 'Restricted IT outgoing', 'classification' => 'highly_confidential']))->assertCreated()->json('data');
+
+        $foreignSite = Site::factory()->create();
+        $foreignScope = AuthorizationScope::context('site', $foreignSite->company_id, $foreignSite->id)->persist();
+        $foreignRegister = RegisterConfiguration::factory()->create(['scope_id' => $foreignScope->id, 'register_key' => 'outgoing']);
+        $foreignCategory = DocumentCategory::factory()->create(['scope_id' => $foreignScope->id]);
+        $foreignType = DocumentType::factory()->create(['scope_id' => $foreignScope->id, 'category_id' => $foreignCategory->id]);
+        $foreignType->registers()->attach($foreignRegister->id, ['scope_id' => $foreignScope->id]);
+        OrganizationMembership::factory()->for($admin)->atSite($foreignSite)->create();
+        $this->postJson($this->url($foreignScope), array_replace($this->payload($foreignScope, $foreignType), ['subject' => 'Foreign site outgoing']))->assertCreated();
+
+        $this->signIn($actor);
+        $allUrl = $this->url($scope).'&all_departments=1';
+        $all = $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 3)->assertDontSee('Restricted IT outgoing')->assertDontSee('Foreign site outgoing')->json('data');
+        $this->assertEqualsCanonicalizing([$siteDoc['id'], $itDoc['id'], $admDoc['id']], array_column($all, 'id'));
+        $byId = collect($all)->keyBy('id');
+        $this->assertNull($byId[$siteDoc['id']]['department']);
+        $this->assertSame('IT Department', $byId[$itDoc['id']]['department']['name_en']);
+        $this->assertSame('ພະແນກໄອທີ', $byId[$itDoc['id']]['department']['name_lo']);
+
+        // Single-department and site-wide-only queries remain exact.
+        $this->getJson($this->url($scope))->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $siteDoc['id']);
+        $this->getJson($this->url($scope).'&department_id='.$it->id)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id']);
+
+        // Contradictory scope parameters and sentinel mutations are rejected.
+        $this->getJson($allUrl.'&department_id='.$it->id)->assertUnprocessable()->assertJsonValidationErrors('department_id');
+        $this->getJson($this->url($scope, '/export').'&all_departments=1&department_id='.$it->id)->assertUnprocessable()->assertJsonValidationErrors('department_id');
+        $this->getJson($this->url($scope, '/'.$itDoc['id']).'&all_departments=1')->assertUnprocessable()->assertJsonValidationErrors('all_departments');
+        $this->postJson($allUrl, array_replace($this->payload($scope, $type), ['subject' => 'Must fail sentinel']))->assertUnprocessable()->assertJsonValidationErrors('all_departments');
+
+        // Detail access requires concrete authorized department context.
+        $this->getJson($this->url($scope, '/'.$itDoc['id']))->assertNotFound();
+        $this->getJson($this->url($scope, '/'.$itDoc['id']).'&department_id='.$it->id)->assertOk()->assertJsonPath('data.id', $itDoc['id']);
+
+        // Single-department user cannot broaden access using all_departments=1.
+        $itUser = User::factory()->create();
+        OrganizationMembership::factory()->for($itUser)->inDepartment($it)->create();
+        $this->grant($itUser, $scope, ['documents.metadata.view']);
+        $this->signIn($itUser);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id'])->assertDontSee('ADM outgoing')->assertDontSee('Site-wide outgoing')->assertDontSee('Restricted IT outgoing');
+
+        // Confidentiality clearance alone is insufficient; both clearance and metadata grant are required.
+        $secretProfile = OutgoingCorrespondence::query()->findOrFail($secretItDoc['id'])->profile;
+        ConfidentialityClearance::factory()->forProfile($secretProfile)->create(['user_id' => $itUser->id]);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->assertDontSee('Restricted IT outgoing');
+        DocumentAccessGrant::factory()->create(['profile_id' => $secretProfile->id, 'user_id' => $itUser->id, 'operation' => 'metadata']);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 2)->assertSee('Restricted IT outgoing');
+        $this->getJson($this->url($foreignScope).'&all_departments=1')->assertForbidden();
+
+        // Multi-department user sees only their explicitly assigned departments.
+        $multiUser = User::factory()->create();
+        OrganizationMembership::factory()->for($multiUser)->inDepartment($it)->create();
+        OrganizationMembership::factory()->for($multiUser)->inDepartment($adm)->create();
+        $this->grant($multiUser, $scope, ['documents.metadata.view']);
+        $this->signIn($multiUser);
+        $multiRows = $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 2)->assertDontSee('Site-wide outgoing')->json('data');
+        $this->assertEqualsCanonicalizing([$itDoc['id'], $admDoc['id']], array_column($multiRows, 'id'));
+
+        // Site-wide-only user sees only site-wide records; missing permission or revoked membership is forbidden.
+        $siteUser = User::factory()->create();
+        OrganizationMembership::factory()->for($siteUser)->atSite($site)->create();
+        $siteRole = $this->grant($siteUser, $scope, ['documents.metadata.view']);
+        $this->signIn($siteUser);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $siteDoc['id']);
+        $siteRole->permissions()->detach(Permission::query()->where('key', 'documents.metadata.view')->value('id'));
+        $this->getJson($allUrl)->assertForbidden();
+        $this->grant($siteUser, $scope, ['documents.metadata.view']);
+        $siteUser->memberships()->sole()->update(['active' => false]);
+        $this->getJson($allUrl)->assertForbidden();
+    }
+
+    public function test_all_authorized_departments_listing_and_exports_support_filters_pagination_and_authorization(): void
+    {
+        [$actor, $scope, $register, $type] = $this->fixture();
+        $site = $scope->site;
+        $it = Department::factory()->for($site)->create(['code' => 'IT', 'name_en' => 'IT Department', 'name_lo' => 'ພະແນກໄອທີ']);
+        $adm = Department::factory()->for($site)->create(['code' => 'ADM', 'name_en' => 'Administration', 'name_lo' => 'ພະແນກບໍລິຫານ']);
+        $actor->memberships()->sole()->update(['all_departments' => true]);
+
+        $secondType = DocumentType::factory()->create(['scope_id' => $scope->id, 'category_id' => $type->category_id, 'name_en' => 'Official Letter', 'name_lo' => 'ໜັງສືທາງການ']);
+        $secondType->registers()->attach($register->id, ['scope_id' => $scope->id]);
+
+        $siteDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['subject' => 'Alpha site dispatch']))->assertCreated()->json('data');
+        $itDraft = $this->postJson($this->url($scope), array_replace($this->payload($scope, $secondType), ['department_id' => $it->id, 'subject' => 'Beta IT official letter']))->assertCreated()->json('data');
+        $itDoc = $this->postJson($this->url($scope, '/'.$itDraft['id'].'/register').'&department_id='.$it->id)->assertOk()->json('data');
+        $admDoc = $this->postJson($this->url($scope), array_replace($this->payload($scope, $type), ['department_id' => $adm->id, 'subject' => 'Gamma ADM memo']))->assertCreated()->json('data');
+
+        $admin = User::factory()->create();
+        UserRoleAssignment::query()->create(['user_id' => $admin->id, 'role_id' => Role::query()->where('code', Role::SYSTEM_ADMINISTRATOR_CODE)->value('id'), 'scope_id' => AuthorizationScope::context('global')->id, 'active' => true]);
+        $this->signIn($admin);
+        $this->postJson($this->url($scope), array_replace($this->payload($scope, $secondType), ['department_id' => $it->id, 'subject' => 'Secret IT letter', 'classification' => 'highly_confidential']))->assertCreated();
+
+        $this->signIn($actor);
+        $allUrl = $this->url($scope).'&all_departments=1';
+        $page1 = $this->getJson($allUrl.'&per_page=2&page=1')->assertOk()->assertJsonPath('meta.total', 3)->assertJsonPath('meta.current_page', 1)->assertJsonCount(2, 'data')->json('data');
+        $page2 = $this->getJson($allUrl.'&per_page=2&page=2')->assertOk()->assertJsonPath('meta.total', 3)->assertJsonPath('meta.current_page', 2)->assertJsonCount(1, 'data')->json('data');
+        $this->assertCount(3, array_unique([...array_column($page1, 'id'), ...array_column($page2, 'id')]));
+
+        // Search, status, and document type filters work across authorized departments.
+        $this->getJson($allUrl.'&type_id='.$secondType->id)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id']);
+        $this->getJson($allUrl.'&filter_status=registered')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id']);
+        $this->getJson($allUrl.'&filter_status=draft')->assertOk()->assertJsonPath('meta.total', 2);
+        $this->getJson($allUrl.'&search=Beta')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id']);
+
+        // Excel export with all_departments=1 includes all matching authorized rows across departments and excludes confidential rows.
+        $xlsxAll = $this->get($this->url($scope, '/export').'&all_departments=1&format=xlsx')->assertOk()->getContent();
+        $path = tempnam(sys_get_temp_dir(), 'dcms-out-all-');
+        try {
+            file_put_contents($path, $xlsxAll);
+            $book = IOFactory::load($path);
+            $sheet = $book->getActiveSheet();
+            $this->assertSame(10, $sheet->getHighestDataRow());
+            $subjects = [$sheet->getCell('C8')->getValue(), $sheet->getCell('C9')->getValue(), $sheet->getCell('C10')->getValue()];
+            $this->assertEqualsCanonicalizing(['Alpha site dispatch', 'Beta IT official letter', 'Gamma ADM memo'], $subjects);
+            $this->assertStringContainsString('All authorized departments', (string) $sheet->getCell('A2')->getValue());
+            $book->disconnectWorksheets();
+        } finally {
+            unlink($path);
+        }
+
+        // Filtered Excel export includes only matching applied filter rows.
+        $xlsxFiltered = $this->get($this->url($scope, '/export').'&all_departments=1&type_id='.$secondType->id.'&filter_status=registered&format=xlsx')->assertOk()->getContent();
+        $filteredPath = tempnam(sys_get_temp_dir(), 'dcms-out-filtered-');
+        try {
+            file_put_contents($filteredPath, $xlsxFiltered);
+            $book = IOFactory::load($filteredPath);
+            $sheet = $book->getActiveSheet();
+            $this->assertSame(8, $sheet->getHighestDataRow());
+            $this->assertSame('Beta IT official letter', $sheet->getCell('C8')->getValue());
+            $this->assertStringContainsString('Official Letter', (string) $sheet->getCell('A4')->getValue());
+            $book->disconnectWorksheets();
+        } finally {
+            unlink($filteredPath);
+        }
+
+        // PDF export succeeds with all_departments=1 and applied filters.
+        $pdf = $this->get($this->url($scope, '/export').'&all_departments=1&type_id='.$secondType->id.'&format=pdf')->assertOk()->getContent();
+        $this->assertStringStartsWith('%PDF-', $pdf);
+
+        // Department-restricted user export with all_departments=1 includes ONLY their authorized department's non-restricted records.
+        $itUser = User::factory()->create();
+        OrganizationMembership::factory()->for($itUser)->inDepartment($it)->create();
+        $this->grant($itUser, $scope, ['documents.metadata.view']);
+        $this->signIn($itUser);
+        $itXlsx = $this->get($this->url($scope, '/export').'&all_departments=1&format=xlsx')->assertOk()->getContent();
+        $itPath = tempnam(sys_get_temp_dir(), 'dcms-out-it-');
+        try {
+            file_put_contents($itPath, $itXlsx);
+            $book = IOFactory::load($itPath);
+            $sheet = $book->getActiveSheet();
+            $this->assertSame(8, $sheet->getHighestDataRow());
+            $this->assertSame('Beta IT official letter', $sheet->getCell('C8')->getValue());
+            $book->disconnectWorksheets();
+        } finally {
+            unlink($itPath);
+        }
     }
 }

@@ -638,6 +638,8 @@ export default {
     "controlledAllStatuses": "ທຸກສະຖານະ",
     "controlledAllTypes": "ທຸກປະເພດເອກະສານ",
     "controlledResetFilters": "ລ້າງຕົວກອງ",
+    "outgoingAllStatuses": "ທຸກສະຖານະ",
+    "registerActiveFilters": "ຕົວກອງທີ່ນຳໃຊ້",
     "controlledRevision": "ສະບັບ",
     "controlledType": "ປະເພດເອກະສານ",
     "controlledOwnerDepartment": "ພະແນກເຈົ້າຂອງເອກະສານ",

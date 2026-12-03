@@ -306,6 +306,7 @@ it('selects only authorized owner departments inside a fresh form and clears sta
     const wrapper = mount(ControlledDocumentsPage, { props: { endpoints: { endpoint: '/controlled', contexts: '/controlled/contexts' }, csrfToken: 'sample-csrf' }, global: { plugins: [createLocalization()] } });
     await flushPromises();
 
+    expect(wrapper.get('[data-more-filters]').attributes('open')).toBeUndefined();
     expect(wrapper.get('label[for="controlled-context"]').text()).toBe(en.controlledOwnerDepartment);
     expect(wrapper.get('#controlled-context').element.value).toBe('all');
     expect(wrapper.findAll('#controlled-context option').map(option => option.text())).toEqual([en.reportAllUnits, 'Administration', 'Engineering', en.siteWideDepartment]);
@@ -565,8 +566,10 @@ it('defaults to all authorized departments, renders department and effective rev
     const wrapper = mount({ components: { ControlledDocumentsPage, LanguageSwitcher }, template: '<div><LanguageSwitcher /><ControlledDocumentsPage :endpoints="{ endpoint: \'/controlled\', contexts: \'/controlled/contexts\' }" csrf-token="sample-csrf" /></div>' }, { attachTo: document.body, global: { plugins: [createLocalization()] } });
     await flushPromises();
 
-    // Defaults to all authorized departments and displays owner department + effective next review date columns.
+    // Defaults to all authorized departments with owner department inside collapsed More filters and aligned columns.
+    expect(wrapper.get('[data-more-filters]').attributes('open')).toBeUndefined();
     expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
     expect(wrapper.findAll('#controlled-type-filter option')[0].text()).toBe(en.controlledAllTypes);
     expect(fetch.mock.calls.some(([url]) => {
         const u = new URL(url, 'http://localhost');
@@ -576,17 +579,29 @@ it('defaults to all authorized departments, renders department and effective rev
     expect(wrapper.text()).toContain('IT Department');
     expect(wrapper.text()).toContain('29/02/2028');
     expect(wrapper.text()).toContain(en.siteWideDepartment);
+    const headers = wrapper.findAll('thead th');
+    const firstRowCells = wrapper.findAll('tbody tr')[0].findAll('td');
+    expect(headers[0].classes()).not.toContain('text-center');
+    expect(headers[3].classes()).toContain('text-center');
+    expect(headers[4].classes()).toContain('text-center');
+    expect(headers[5].classes()).toContain('text-center');
+    expect(headers[6].classes()).toContain('text-center');
+    expect(firstRowCells[3].classes()).toContain('text-center');
+    expect(firstRowCells[4].classes()).toContain('text-center');
+    expect(firstRowCells[5].classes()).toContain('text-center');
+    expect(firstRowCells[6].classes()).toContain('text-center');
 
-    // Filter by specific department + search + status + type, open detail using document's actual department context, then return and confirm filters are preserved.
-    await wrapper.get('#controlled-context').setValue('7:15'); await flushPromises();
-    expect(fetch.mock.calls.some(([url]) => {
-        const u = new URL(url, 'http://localhost');
-        return u.pathname === '/controlled' && u.searchParams.get('department_id') === '15' && !u.searchParams.has('all_departments');
-    })).toBe(true);
+    // Filter by specific department + search + status + type via Apply filters, verify active filter indicator while collapsed, open detail in concrete department context, and restore filters on Back.
+    await wrapper.get('#controlled-context').setValue('7:15');
     await wrapper.get('#controlled-search').setValue('Backup');
     await wrapper.get('#controlled-status-filter').setValue('current');
     await wrapper.get('#controlled-type-filter').setValue('9');
     await wrapper.get('form').trigger('submit'); await flushPromises();
+    expect(fetch.mock.calls.some(([url]) => {
+        const u = new URL(url, 'http://localhost');
+        return u.pathname === '/controlled' && u.searchParams.get('department_id') === '15' && !u.searchParams.has('all_departments');
+    })).toBe(true);
+    expect(wrapper.get('[data-active-filters]').text()).toContain('IT Department');
 
     await button(wrapper, 'XPPL-IT-SOP-0001').trigger('click'); await flushPromises();
     const detailCall = fetch.mock.calls.find(([url]) => new URL(url, 'http://localhost').pathname === '/controlled/101');
@@ -597,6 +612,7 @@ it('defaults to all authorized departments, renders department and effective rev
 
     await wrapper.get('[data-page-back]').trigger('click'); await flushPromises();
     expect(wrapper.get('#controlled-context').element.value).toBe('7:15');
+    expect(wrapper.get('[data-active-filters]').text()).toContain('IT Department');
     expect(wrapper.get('#controlled-search').element.value).toBe('Backup');
     expect(wrapper.get('#controlled-status-filter').element.value).toBe('current');
     expect(wrapper.get('#controlled-type-filter').element.value).toBe('9');
@@ -606,9 +622,10 @@ it('defaults to all authorized departments, renders department and effective rev
     expect(wrapper.get('#controlled-department').element.value).toBe('7:15');
     await button(wrapper, en.uiCancel).trigger('click'); await flushPromises();
 
-    // Reset filters returns to default All authorized departments view and clears filters.
+    // Reset filters returns to default All authorized departments view and clears filters and active badge.
     await wrapper.get('#controlled-reset-filters').trigger('click'); await flushPromises();
     expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
     expect(wrapper.get('#controlled-search').element.value).toBe('');
     expect(wrapper.get('#controlled-status-filter').element.value).toBe('');
     expect(wrapper.get('#controlled-type-filter').element.value).toBe('');
@@ -623,20 +640,25 @@ it('defaults to all authorized departments, renders department and effective rev
 
 it('resets stale department and register filters when switching workspaces', async () => {
     const siteA = { ...scope, key: '7:12', company_id: 4, site_id: 7, department_id: 12, department: { id: 12, name_en: 'Administration', name_lo: 'ບໍລິຫານ' } };
+    const siteASiteWide = { ...scope, key: '7:site', company_id: 4, site_id: 7, department_id: null, department: null };
     const siteB = { ...scope, key: '8:20', company_id: 4, site_id: 8, department_id: 20, department: { id: 20, name_en: 'Operations', name_lo: 'ປະຕິບັດການ' } };
-    const fetch = server({ contexts: [siteA, siteB] });
+    const siteBSiteWide = { ...scope, key: '8:site', company_id: 4, site_id: 8, department_id: null, department: null };
+    const fetch = server({ contexts: [siteA, siteASiteWide, siteB, siteBSiteWide] });
     const wrapper = mount({ components: { ControlledDocuments }, props: { scope: Object, contexts: Array, departmentOptions: Array }, template: '<ControlledDocuments :scope="scope" :contexts="contexts" :department-options="departmentOptions" endpoint="/controlled" csrf-token="sample-csrf" />' }, {
-        props: { scope: siteA, contexts: [siteA], departmentOptions: [{ value: '7:12', label: 'Administration' }] },
+        props: { scope: siteA, contexts: [siteA, siteASiteWide], departmentOptions: [{ value: '7:12', label: 'Administration' }, { value: '7:site', label: en.siteWideDepartment }] },
         attachTo: document.body, global: { plugins: [createLocalization()] },
     });
     await flushPromises();
     await wrapper.get('#controlled-context').setValue('7:12');
     await wrapper.get('#controlled-search').setValue('Old workspace query');
     await wrapper.get('#controlled-status-filter').setValue('current');
-    await wrapper.setProps({ scope: siteB, contexts: [siteB], departmentOptions: [{ value: '8:20', label: 'Operations' }] });
+    await wrapper.get('form').trigger('submit'); await flushPromises();
+    expect(wrapper.get('[data-active-filters]').text()).toContain('Administration');
+    await wrapper.setProps({ scope: siteB, contexts: [siteB, siteBSiteWide], departmentOptions: [{ value: '8:20', label: 'Operations' }, { value: '8:site', label: en.siteWideDepartment }] });
     await flushPromises();
 
     expect(wrapper.get('#controlled-context').element.value).toBe('all');
+    expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
     expect(wrapper.get('#controlled-search').element.value).toBe('');
     expect(wrapper.get('#controlled-status-filter').element.value).toBe('');
     expect(fetch.mock.calls.some(([url]) => {

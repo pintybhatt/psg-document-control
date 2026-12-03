@@ -12,12 +12,14 @@ class OutgoingCorrespondenceResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $this->resource->loadMissing(['operation', 'recipients.delivery']);
+        $this->resource->loadMissing(['profile.department', 'operation', 'recipients.delivery']);
 
         return [
             'xppl_namespaces' => $this->registered_at === null ? XpplNumbering::options($this->scope_id, $this->profile->department_id, $this->type_id, 'xppl_letter') : [],
             'id' => $this->id, 'storage_url' => route('api.v1.storage.index', ['type' => 'outgoing', 'record' => $this->id], false), 'company_id' => $this->profile->company_id, 'site_id' => $this->profile->site_id,
-            'department_id' => $this->profile->department_id, 'classification' => $this->profile->classification->value,
+            'department_id' => $this->profile->department_id,
+            'department' => $this->profile->department?->only(['id', 'code', 'name_en', 'name_lo']),
+            'classification' => $this->profile->classification->value,
             'category' => $this->type->category->only(['id', 'name_en', 'name_lo']),
             'type' => $this->type->only(['id', 'code', 'name_en', 'name_lo']), 'type_id' => $this->type_id,
             'signatory_name' => $this->signatory_name, 'signatory_title' => $this->signatory_title,

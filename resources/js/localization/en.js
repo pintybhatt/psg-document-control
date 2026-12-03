@@ -638,6 +638,8 @@ export default {
     "controlledAllStatuses": "All statuses",
     "controlledAllTypes": "All document types",
     "controlledResetFilters": "Reset filters",
+    "outgoingAllStatuses": "All statuses",
+    "registerActiveFilters": "Active filters",
     "controlledRevision": "Revision",
     "controlledType": "Document type",
     "controlledOwnerDepartment": "Document Owner Department",

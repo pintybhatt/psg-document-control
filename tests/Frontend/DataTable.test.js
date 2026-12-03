@@ -153,4 +153,23 @@ describe('enterprise data table', () => {
         expect(wrapper.get('[role="status"]').text()).toBe('ໜ້າ 1 ຈາກ 2 · 3 ລາຍການ');
         expect(wrapper.get('th button').attributes('aria-label')).toBe('ຈັດລຽງ Reference ຈາກນ້ອຍຫາຫຼາຍ');
     });
+
+    it('applies consistent header and cell alignment classes for center and right aligned columns', () => {
+        const alignedColumns = [
+            { key: 'title', label: 'Title' },
+            { key: 'date', label: 'Date', type: 'date', align: 'center', sortable: true },
+            { key: 'count', label: 'Count', align: 'right' },
+        ];
+        const wrapper = render({ columns: alignedColumns, rows: [{ id: 1, title: 'Sample', date: '2026-01-02', count: 12 }] });
+        const headers = wrapper.findAll('thead th');
+        const cells = wrapper.findAll('tbody tr')[0].findAll('td');
+
+        expect(headers[0].classes()).not.toContain('text-center');
+        expect(headers[0].classes()).not.toContain('text-right');
+        expect(headers[1].classes()).toContain('text-center');
+        expect(cells[1].classes()).toContain('text-center');
+        expect(headers[2].classes()).toContain('text-right');
+        expect(cells[2].classes()).toContain('text-right');
+        expect(cells[2].classes()).toContain('tabular-nums');
+    });
 });

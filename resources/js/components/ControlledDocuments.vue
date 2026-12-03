@@ -46,6 +46,7 @@ const defaultCustodianId = ref('');
 const automaticCompany = ref(false);
 const departmentFilter = ref('all');
 const search = ref(''), status = ref(''), typeFilter = ref('');
+const appliedFilters = reactive({ departmentFilter: 'all', search: '', status: '', typeFilter: '' });
 const namespaceId = ref('');
 const namespaceOptions = computed(() => [{ value: '', label: t('numberingLegacy') }, ...(detail.value?.xppl_namespaces ?? []).map(item => ({ value: item.id, label: item.prefix }))]);
 const detail = ref(null), detailScope = ref(null), audits = ref([]), related = ref([]), editing = ref(false), action = ref('');
@@ -81,8 +82,8 @@ const siteIdentity = computed(() => `${props.scope.company_id}:${props.scope.sit
 const activeScope = computed(() => detailScope.value ?? props.scope);
 const can = permission => activeScope.value.permissions.includes(permission);
 const canCreate = computed(() => {
-    if (departmentFilter.value !== 'all') {
-        const selected = availableContexts.value.find(item => item.key === departmentFilter.value) ?? props.scope;
+    if (appliedFilters.departmentFilter !== 'all') {
+        const selected = availableContexts.value.find(item => item.key === appliedFilters.departmentFilter) ?? props.scope;
         return selected.permissions.includes('controlled.drafts.manage');
     }
     return availableContexts.value.some(item => item.permissions.includes('controlled.drafts.manage'));
@@ -124,6 +125,11 @@ const authorizedDepartmentOptions = computed(() => props.departmentOptions.lengt
     ? props.departmentOptions
     : [{ value: props.scope.key, label: label(props.scope.department) || t('siteWideDepartment') }]);
 const registerDepartmentOptions = computed(() => [{ value: 'all', label: t('reportAllUnits') }, ...authorizedDepartmentOptions.value]);
+const activeOptionalFilters = computed(() => {
+    if (appliedFilters.departmentFilter === 'all') { return []; }
+    const option = authorizedDepartmentOptions.value.find(item => item.value === appliedFilters.departmentFilter);
+    return option ? [`${t('controlledOwnerDepartment')}: ${option.label}`] : [];
+});
 const departmentContext = computed({
     get: () => (detail.value && detailScope.value ? detailScope.value.key : (props.contextKey || props.scope.key)),
     set: value => {
@@ -142,10 +148,10 @@ const columns = computed(() => [
     { key: 'document_code', label: t('controlled-document_code'), type: 'reference' },
     { key: 'title', label: t('controlledTitleLabel') },
     { key: 'department', label: t('controlledOwnerDepartment') },
-    { key: 'revision', label: t('controlledRevision') },
-    { key: 'status', label: t('uiStatus') },
-    { key: 'effective_review_date', label: t('controlledNextReview'), type: 'date' },
-    { key: 'actions', label: t('rbacActions') },
+    { key: 'revision', label: t('controlledRevision'), align: 'center' },
+    { key: 'status', label: t('uiStatus'), align: 'center' },
+    { key: 'effective_review_date', label: t('controlledNextReview'), type: 'date', align: 'center' },
+    { key: 'actions', label: t('rbacActions'), align: 'center' },
 ]);
 const displayRows = computed(() => rows.value.map(item => {
     const revision = item.revisions.find(revision => revision.id === item.authoritative_revision_id) ?? item.revisions.at(-1);
@@ -161,11 +167,11 @@ const displayRows = computed(() => rows.value.map(item => {
     };
 }));
 function scopeData(target = activeScope.value) { return { company_id: target.company_id, site_id: target.site_id, department_id: target.department_id }; }
-function listingScopeData() {
-    if (departmentFilter.value === 'all') {
+function listingScopeData(filterKey = appliedFilters.departmentFilter) {
+    if (filterKey === 'all') {
         return { company_id: props.scope.company_id, site_id: props.scope.site_id, all_departments: 1 };
     }
-    const target = availableContexts.value.find(item => item.key === departmentFilter.value) ?? props.scope;
+    const target = availableContexts.value.find(item => item.key === filterKey) ?? props.scope;
     return { company_id: target.company_id, site_id: target.site_id, department_id: target.department_id };
 }
 function resolveRowScope(row) {
@@ -202,7 +208,7 @@ function fail(failure) {
 }
 async function load(signal = controller?.signal) {
     loading.value = true;
-    try { const result = await request(listUrl({ page: page.value, search: search.value, status: status.value, type_id: typeFilter.value }), { signal }); if (!signal?.aborted) { rows.value = result.data; total.value = result.meta.total; } }
+    try { const result = await request(listUrl({ page: page.value, search: appliedFilters.search, status: appliedFilters.status, type_id: appliedFilters.typeFilter }), { signal }); if (!signal?.aborted) { rows.value = result.data; total.value = result.meta.total; } }
     catch (failure) { if (!signal?.aborted) { rows.value = []; total.value = 0; fail(failure); } }
     finally { if (!signal?.aborted) { loading.value = false; } }
 }
@@ -217,14 +223,13 @@ async function loadLookups(target = props.scope, signal = controller?.signal) {
     return result;
 }
 async function applyFilters() {
+    Object.assign(appliedFilters, { departmentFilter: departmentFilter.value, search: search.value, status: status.value, typeFilter: typeFilter.value });
     page.value = 1; error.value = '';
     await load();
 }
 async function resetFilters() {
-    departmentFilter.value = 'all'; search.value = ''; status.value = ''; typeFilter.value = ''; page.value = 1; error.value = '';
-    await load();
-}
-async function onDepartmentFilterChange() {
+    departmentFilter.value = 'all'; search.value = ''; status.value = ''; typeFilter.value = '';
+    Object.assign(appliedFilters, { departmentFilter: 'all', search: '', status: '', typeFilter: '' });
     page.value = 1; error.value = '';
     await load();
 }
@@ -253,6 +258,7 @@ async function reset() {
     if (!siteChanged) {
         if (departmentFilter.value !== 'all' && !authorizedDepartmentOptions.value.some(item => item.value === departmentFilter.value)) {
             departmentFilter.value = 'all';
+            appliedFilters.departmentFilter = 'all';
             page.value = 1;
         }
         if (!detail.value && !editing.value) {
@@ -264,6 +270,7 @@ async function reset() {
     lastLookupKey = '';
     departmentFilter.value = 'all';
     search.value = ''; status.value = ''; typeFilter.value = '';
+    Object.assign(appliedFilters, { departmentFilter: 'all', search: '', status: '', typeFilter: '' });
     approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
     clearSelectedFile();
     contextLoading.value = false;
@@ -309,8 +316,8 @@ async function edit(create = false) {
     if (create) { form.revision_reason = 'Initial issue'; form.change_description = 'First issue of the document'; }
     editing.value = true; action.value = ''; fields.value = {}; error.value = '';
     if (create) {
-        const preferredKey = departmentFilter.value !== 'all'
-            ? departmentFilter.value
+        const preferredKey = appliedFilters.departmentFilter !== 'all'
+            ? appliedFilters.departmentFilter
             : (props.scope.permissions.includes('controlled.drafts.manage')
                 ? props.scope.key
                 : (availableContexts.value.find(item => item.permissions.includes('controlled.drafts.manage'))?.key ?? props.scope.key));
@@ -431,15 +438,25 @@ onBeforeUnmount(() => controller?.abort());
         <PageBackButton v-if="detail || editing" :disabled="saving || loading || attachmentBusy" @click="back" />
         <p v-if="error" role="alert" class="rounded-xl bg-red-50 p-4 text-red-800">{{ t(error) }}</p>
         <template v-if="!detail && !editing">
-            <form class="grid grid-cols-1 items-end gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1.8fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]" @submit.prevent="applyFilters">
-                <SelectInput id="controlled-context" v-model="departmentFilter" :label="t('controlledOwnerDepartment')" :options="registerDepartmentOptions" :disabled="loading || saving" @update:model-value="onDepartmentFilterChange" />
-                <TextInput id="controlled-search" v-model="search" :label="t('controlledSearch')" maxlength="200" />
-                <SelectInput id="controlled-status-filter" v-model="status" :label="t('uiStatus')" :options="statusOptions" />
-                <SelectInput id="controlled-type-filter" v-model="typeFilter" :label="t('documentType')" :options="filterTypeOptions" />
-                <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4 xl:col-span-1 xl:justify-end">
-                    <UiButton type="submit" :disabled="loading">{{ t('incomingApplyFilters') }}</UiButton>
-                    <UiButton id="controlled-reset-filters" variant="secondary" :disabled="loading" @click="resetFilters">{{ t('controlledResetFilters') }}</UiButton>
+            <form class="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4" @submit.prevent="applyFilters">
+                <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1.1fr)_minmax(0,1.2fr)_auto]">
+                    <TextInput id="controlled-search" v-model="search" :label="t('controlledSearch')" maxlength="200" />
+                    <SelectInput id="controlled-status-filter" v-model="status" :label="t('uiStatus')" :options="statusOptions" />
+                    <SelectInput id="controlled-type-filter" v-model="typeFilter" :label="t('documentType')" :options="filterTypeOptions" />
+                    <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4 xl:col-span-1 xl:justify-end">
+                        <UiButton type="submit" :disabled="loading">{{ t('incomingApplyFilters') }}</UiButton>
+                        <UiButton id="controlled-reset-filters" variant="secondary" :disabled="loading" @click="resetFilters">{{ t('controlledResetFilters') }}</UiButton>
+                    </div>
                 </div>
+                <details v-if="authorizedDepartmentOptions.length > 1" data-more-filters class="border-t border-slate-100 pt-3">
+                    <summary class="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium text-teal-800">
+                        <span>{{ t('moreFilters') }}</span>
+                        <span v-if="activeOptionalFilters.length" data-active-filters class="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800 ring-1 ring-teal-200">{{ t('registerActiveFilters') }}: {{ activeOptionalFilters.join(' · ') }}</span>
+                    </summary>
+                    <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <SelectInput id="controlled-context" v-model="departmentFilter" :label="t('controlledOwnerDepartment')" :options="registerDepartmentOptions" :disabled="loading || saving" />
+                    </div>
+                </details>
             </form>
             <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('controlledTitle')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load()">
                 <template #cell-document_code="{ row }"><button type="button" :title="row.display_identifier || t('controlledUnnumbered')" :disabled="loading" class="text-left font-semibold text-teal-800 hover:underline" @click="show(row)">{{ row.display_identifier || t('controlledUnnumbered') }}</button><span class="block font-mono text-xs text-slate-500">{{ row.internal_number || '—' }}</span></template>

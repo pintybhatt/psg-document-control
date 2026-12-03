@@ -30,27 +30,46 @@ class OutgoingCorrespondenceController extends Controller
     {
         $page = $request->integer('page', 1);
         $perPage = $request->integer('per_page', 10);
+        $paginator = $this->filtered($request, $outgoing)->paginate($perPage, ['*'], 'page', $page);
         $rows = [];
-        $total = 0;
-        foreach ($this->filtered($request, $outgoing)->lazy() as $record) {
-            if ($outgoing->canRead($request->user(), $record)) {
-                if ($total >= ($page - 1) * $perPage && count($rows) < $perPage) {
-                    $rows[] = $record;
-                }
-                $total++;
-            }
+        foreach ($paginator->items() as $record) {
+            abort_unless($outgoing->canRead($request->user(), $record), 404);
+            $rows[] = $record;
         }
 
-        return response()->json(['data' => OutgoingCorrespondenceResource::collection($rows), 'meta' => ['total' => $total, 'current_page' => $page, 'per_page' => $perPage]]);
+        return response()->json(['data' => OutgoingCorrespondenceResource::collection($rows), 'meta' => ['total' => $paginator->total(), 'current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage()]]);
     }
 
     /** @return Builder<OutgoingCorrespondence> */
     private function filtered(OutgoingCorrespondenceRequest $request, ManageOutgoingCorrespondence $outgoing): Builder
     {
-        return $outgoing->query($request->documentScope())->with(['profile', 'type.category', 'recipients.delivery', 'operation'])->when($request->filled('search'), function (Builder $query) use ($request): void {
+        $contexts = $outgoing->authorizedListingContexts(
+            $request->user(),
+            $request->integer('company_id'),
+            $request->integer('site_id'),
+            $request->filled('department_id') ? $request->integer('department_id') : null,
+            $request->boolean('all_departments')
+        );
+        $query = $outgoing->listingQuery($request->user(), $contexts)->orderByDesc('outgoing_correspondences.id');
+        if ($request->filled('search')) {
             $term = '%'.$request->input('search').'%';
-            $query->where(fn (Builder $query): Builder => $query->where('subject', 'like', $term)->orWhere('internal_number', 'like', $term)->orWhere('official_number', 'like', $term)->orWhereHas('recipients', fn (Builder $query): Builder => $query->where('organization', 'like', $term)));
-        })->orderByDesc('id');
+            $query->where(fn (Builder $query): Builder => $query->where('outgoing_correspondences.subject', 'like', $term)->orWhere('outgoing_correspondences.internal_number', 'like', $term)->orWhere('outgoing_correspondences.official_number', 'like', $term)->orWhereHas('recipients', fn (Builder $query): Builder => $query->where('organization', 'like', $term)));
+        }
+        if ($request->filled('type_id')) {
+            $query->where('outgoing_correspondences.type_id', $request->integer('type_id'));
+        }
+        if ($request->filled('filter_status')) {
+            $status = $request->input('filter_status');
+            if ($status === 'draft') {
+                $query->where('outgoing_correspondences.status', 'draft');
+            } else {
+                $query->where('outgoing_correspondences.status', 'registered')
+                    ->where(fn (Builder $query): Builder => $query->whereHas('operation', fn (Builder $query): Builder => $query->where('status', $status))
+                        ->when($status === 'registered', fn (Builder $query): Builder => $query->orWhereDoesntHave('operation')));
+            }
+        }
+
+        return $query;
     }
 
     public function lookups(OutgoingCorrespondenceRequest $request): JsonResponse

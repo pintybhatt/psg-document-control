@@ -506,8 +506,10 @@ class ControlledDocumentsTest extends TestCase
         $this->getJson($this->url('/'.$itDoc['id']))->assertNotFound();
         $this->getJson($this->url('/'.$itDoc['id']).'&department_id='.$it->id)->assertOk()->assertJsonPath('data.id', $itDoc['id']);
 
-        // Mutations reject the all_departments viewing sentinel.
-        $this->postJson($allUrl, array_replace($this->payload(), ['document_code' => 'XPPL-SENTINEL-001']))->assertUnprocessable();
+        // Mutations and contradictory scope parameters reject the all_departments viewing sentinel.
+        $this->getJson($allUrl.'&department_id='.$it->id)->assertUnprocessable()->assertJsonValidationErrors('department_id');
+        $this->getJson($this->url('/'.$itDoc['id']).'&all_departments=1')->assertUnprocessable()->assertJsonValidationErrors('all_departments');
+        $this->postJson($allUrl, array_replace($this->payload(), ['document_code' => 'XPPL-SENTINEL-001']))->assertUnprocessable()->assertJsonValidationErrors('all_departments');
 
         // Department-restricted user cannot broaden access using all_departments=1.
         $itUser = User::factory()->create();

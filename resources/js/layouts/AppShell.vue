@@ -125,7 +125,7 @@ function closeNavigation() {
                 </nav>
             </header>
 
-            <main id="main-content" tabindex="-1" class="dcms-glass mx-auto flex flex-col gap-6 px-4 py-6 sm:px-8 lg:py-8" :class="page === 'controlled-documents' ? 'w-full max-w-[1600px]' : 'max-w-7xl'">
+            <main id="main-content" tabindex="-1" class="dcms-glass mx-auto flex flex-col gap-6 px-4 py-6 sm:px-8 lg:py-8" :class="['incoming', 'outgoing', 'controlled-documents'].includes(page) ? 'w-full max-w-[1600px]' : 'max-w-7xl'">
                 <div data-page-header class="flex items-center gap-4">
                     <span aria-hidden="true" class="inline-flex size-12 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br from-teal-500 to-sky-600 text-white shadow-lg shadow-teal-700/25 ring-1 ring-white/40">
                         <AppIcon :name="page" class="size-6" />

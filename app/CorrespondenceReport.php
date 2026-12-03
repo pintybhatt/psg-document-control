@@ -4,8 +4,10 @@ namespace App;
 
 use App\Authorization\ManageIncomingOperations;
 use App\Authorization\ManageOutgoingOperations;
+use App\Models\AuthorizationScope;
 use App\Models\Company;
 use App\Models\Department;
+use App\Models\DocumentType;
 use App\Models\IncomingCorrespondence;
 use App\Models\OutgoingCorrespondence;
 use App\Models\PhysicalCopy;
@@ -89,6 +91,7 @@ class CorrespondenceReport
         'delivery_date' => ['Delivery date', 'ວັນທີສົ່ງເຖິງ'], 'acknowledged_by' => ['Acknowledged by', 'ຜູ້ຢືນຢັນຮັບ'],
         'acknowledgment_date' => ['Acknowledgment date', 'ວັນທີຢືນຢັນຮັບ'], 'acknowledgment_reference' => ['Acknowledgment reference', 'ເລກອ້າງອີງການຮັບ'],
         'recipient' => ['Recipient', 'ຜູ້ຮັບ'], 'recipient_id' => ['Recipient ID', 'ລະຫັດຜູ້ຮັບ'], 'actor' => ['Actor', 'ຜູ້ດຳເນີນການ'],
+        'all_departments' => ['All authorized departments', 'ທຸກພະແນກທີ່ມີສິດ'], 'type_id' => ['Document type', 'ປະເພດເອກະສານ'],
     ];
 
     public function label(string $key, string $language): string
@@ -231,16 +234,25 @@ class CorrespondenceReport
         $language = $request->input('language', $request->user()->preferred_language) === 'lo' ? 'lo' : 'en';
         $name = 'name_'.$language;
         $workspace = [Company::query()->findOrFail($request->integer('company_id'))->$name, Site::query()->findOrFail($request->integer('site_id'))->$name];
-        if ($request->filled('department_id')) {
+        if ($request->boolean('all_departments')) {
+            $workspace[] = $this->label('all_departments', $language);
+        } elseif ($request->filled('department_id')) {
             $workspace[] = Department::query()->findOrFail($request->integer('department_id'))->$name;
         }
         $filters = [];
-        foreach ($kind === 'incoming' ? ['search', 'filter_status', 'filter_channel', 'filter_due', 'filter_response'] : ['search'] as $key) {
+        $scopeId = AuthorizationScope::context('site', $request->integer('company_id'), $request->integer('site_id'))->id;
+        foreach ($kind === 'incoming' ? ['search', 'filter_status', 'type_id', 'filter_channel', 'filter_due', 'filter_response'] : ['search', 'filter_status', 'type_id'] as $key) {
             if ($request->filled($key)) {
                 $label = match ($key) {
                     'filter_status' => 'status', 'filter_channel' => 'channel', default => $key
                 };
-                $filters[] = $this->label($label, $language).': '.($key === 'search' ? $request->input($key) : $this->label($request->input($key), $language));
+                if ($key === 'type_id') {
+                    $type = $scopeId ? DocumentType::query()->where('scope_id', $scopeId)->find($request->integer('type_id')) : null;
+                    $value = $type ? ($type->$name ?: $type->name_en) : (string) $request->input($key);
+                } else {
+                    $value = $key === 'search' ? (string) $request->input($key) : $this->label((string) $request->input($key), $language);
+                }
+                $filters[] = $this->label($label, $language).': '.$value;
             }
         }
 
