@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\ControlledDocument;
 use App\Models\ControlledDocumentAudit;
 use App\Models\ControlledDocumentReview;
+use App\Models\ControlledDocumentReviewAdjustment;
 use App\Models\ControlledRevision;
 use App\Models\ControlledRevisionApproval;
 use App\Models\DocumentSecurityAudit;
@@ -376,13 +377,12 @@ class ManageControlledDocuments
                 throw ValidationException::withMessages(['controlled' => 'controlledReviewCurrentOnly']);
             }
             $type = DocumentType::query()->where('scope_id', $record->scope_id)->lockForUpdate()->findOrFail($record->type_id);
-            $previous = ControlledDocumentReview::query()->where('revision_id', $revision->id)->latest('id')->first();
-            $next = $previous?->next_review_date ?? $revision->review_date;
+            $next = DocumentReview::effectiveReviewDate($revision);
             $timestamp = now();
             $calculate = $validated['outcome'] === 'no_changes_required' && $type->review_enabled && $type->effectiveFor($register)
                 && $type->review_baseline === 'completion_date' && $type->review_interval_months >= 1 && $type->review_interval_months <= 1200;
             if ($calculate) {
-                $next = $timestamp->copy()->addMonthsNoOverflow($type->review_interval_months);
+                $next = DocumentReview::nextDateFromCompletion($timestamp, $type->review_interval_months);
             }
             $entry = new ControlledDocumentReview(['revision_id' => $revision->id, 'actor_id' => $actor->id,
                 'document_version' => $record->lock_version, 'outcome' => $validated['outcome'], 'comments' => $validated['comments'] ?? null,
@@ -391,6 +391,55 @@ class ManageControlledDocuments
             $this->persist($entry);
             $this->touch($record, $actor);
             $this->audit($actor, $record, $revision, 'review_completed', $entry->comments, ['review:'.$entry->id]);
+
+            return $record->refresh();
+        }, 1);
+    }
+
+    /** Adjust the scheduled next review due date for the current released revision without recording a completed review or creating a new revision.
+     * @param  array<string, mixed>  $data
+     */
+    public function adjustReviewDate(User $actor, DocumentScope $scope, string $id, string $revisionId, array $data): ControlledDocument
+    {
+        return DB::transaction(function () use ($actor, $scope, $id, $revisionId, $data): ControlledDocument {
+            $this->lockRegister($scope);
+            $this->authorizeContext($actor, $scope, 'controlled.reviews.record');
+            $record = $this->find($actor, $scope, $id, true);
+            $this->rejectUnknown($data, ['lock_version', 'new_review_date', 'reason']);
+            if (isset($data['reason']) && is_string($data['reason'])) {
+                $data['reason'] = trim($data['reason']);
+            }
+            $validated = Validator::make($data, [
+                'new_review_date' => ['required', 'date_format:Y-m-d'],
+                'reason' => ['required', 'string', 'min:1', 'max:5000'],
+            ], $this->messages())->validate();
+            $this->version($record, $data);
+            $revision = $record->revisions()->whereKey($revisionId)->lockForUpdate()->firstOrFail();
+            if ($record->status !== 'current' || $record->current_revision_id !== $revision->id || $revision->released_at === null) {
+                throw ValidationException::withMessages(['controlled' => 'controlledReviewCurrentOnly']);
+            }
+            $previous = DocumentReview::effectiveReviewDate($revision);
+            if ($previous === null) {
+                throw ValidationException::withMessages(['controlled' => 'controlledReviewAdjustmentUnavailable']);
+            }
+            if ($validated['new_review_date'] < $revision->effective_date->format('Y-m-d')) {
+                throw ValidationException::withMessages(['new_review_date' => 'controlledReviewDateBeforeEffective']);
+            }
+            if ($validated['new_review_date'] === $previous->toDateString()) {
+                throw ValidationException::withMessages(['new_review_date' => 'controlledReviewDateUnchanged']);
+            }
+            $entry = new ControlledDocumentReviewAdjustment([
+                'revision_id' => $revision->id,
+                'actor_id' => $actor->id,
+                'document_version' => $record->lock_version,
+                'previous_review_date' => $previous->toDateString(),
+                'new_review_date' => $validated['new_review_date'],
+                'reason' => $validated['reason'],
+                'recorded_at' => now(),
+            ]);
+            $this->persist($entry);
+            $this->touch($record, $actor);
+            $this->audit($actor, $record, $revision, 'review_date_adjusted', $entry->reason, ['review_adjustment:'.$entry->id]);
 
             return $record->refresh();
         }, 1);

@@ -17,13 +17,15 @@ enableAutoUnmount(afterEach);
 beforeEach(() => localStorage.clear());
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 function response(data, status = 200) { return { ok: status < 400, status, json: async () => structuredClone(data) }; }
-function server({ registered = false, released = false, mutationError = null, detailError = null, approvalEntries = [], reviewEntries = [], xppl = false, contexts = [scope], people = [{ id: 5, name: 'Example owner' }], defaultCustodianId = 5, automatic = null, storage = false, hasAttachment = false, uploadFailures = 0, retention = null } = {}) {
+function server({ registered = false, released = false, mutationError = null, detailError = null, approvalEntries = [], reviewEntries = [], reviewAdjustmentEntries = [], reviewSchedule = null, xppl = false, contexts = [scope], people = [{ id: 5, name: 'Example owner' }], defaultCustodianId = 5, automatic = null, storage = false, hasAttachment = false, uploadFailures = 0, retention = null } = {}) {
     let record = structuredClone(draft);
     if (storage) { record.storage_url = '/storage/controlled/1'; }
     const files = { 11: hasAttachment ? [{ id: 'attachment-r00', versions: [{ id: 'version-r00', version: 1, original_name: 'original-r00.pdf', mime_type: 'application/pdf', size: 100, previewable: true }] }] : [], 12: [] };
     if (xppl) { record.xppl_namespaces = [{ id: 4, prefix: 'XPPL-ADM-SOP' }]; }
     const approvals = structuredClone(approvalEntries);
     const reviews = structuredClone(reviewEntries);
+    const reviewAdjustments = structuredClone(reviewAdjustmentEntries);
+    let currentSchedule = structuredClone(reviewSchedule);
     if (registered || released) { record.registered_at = '2026-10-26T10:00:00Z'; record.internal_number = 'TEST/CD/2026/000001'; record.lock_version = 2; }
     if (released) { record.status = 'current'; record.current_revision_id = record.authoritative_revision_id = 11; record.revisions[0].status = 'current'; record.revisions[0].released_at = '2026-10-26T10:01:00Z'; record.revisions[0].released_by = 5; record.lock_version = 3; }
     const fetch = vi.fn(async (url, options = {}) => {
@@ -44,10 +46,15 @@ function server({ registered = false, released = false, mutationError = null, de
         if (path.endsWith('/contexts')) { return response({ data: contexts.map(item => ({ ...item, company: { name_en: 'Example company' }, site: { name_en: 'Example site' } })) }); }
         if (path.endsWith('/lookups')) { return response({ data: [{ ...type, automatic_numbering: automatic }], people, default_custodian_id: defaultCustodianId }); }
         if (method === 'GET' && path === '/controlled') { return response({ data: new URL(url, 'http://localhost').searchParams.get('status') === 'current' ? [{ ...record, id: 2, document_code: 'XPPL/SOP/REPLACEMENT' }] : [record], meta: { total: 1 } }); }
-        if (method === 'GET') { return detailError ? response(detailError.body, detailError.status) : response({ data: record, audits: [{ id: 1, action: 'created', actor_id: 5, created_at: '2026-10-26T10:00:00Z' }], related: [], approvals, reviews, retention }); }
+        if (method === 'GET') { return detailError ? response(detailError.body, detailError.status) : response({ data: record, audits: [{ id: 1, action: 'created', actor_id: 5, created_at: '2026-10-26T10:00:00Z' }], related: [], approvals, reviews, review_adjustments: reviewAdjustments, review_schedule: currentSchedule, retention }); }
         if (mutationError) { return response(mutationError.body, mutationError.status); }
         const body = JSON.parse(options.body);
-        if (path.endsWith('/reviews')) { reviews.push({ id: reviews.length + 1, revision_id: 11, actor_id: 5, recorded_at: '2026-10-28T10:00:00Z', next_review_date: '2027-10-28', ...body }); }
+        if (path.endsWith('/review-date-adjustments')) {
+            const previous = currentSchedule?.next_review_date ?? record.revisions[0].review_date;
+            reviewAdjustments.push({ id: reviewAdjustments.length + 1, revision_id: 11, actor_id: 5, actor_name: 'Example owner', document_version: record.lock_version, previous_review_date: previous, new_review_date: body.new_review_date, reason: body.reason, recorded_at: '2026-10-29T10:00:00Z' });
+            if (currentSchedule) { currentSchedule = { ...currentSchedule, status: 'current', next_review_date: body.new_review_date }; }
+        }
+        else if (path.endsWith('/reviews')) { reviews.push({ id: reviews.length + 1, revision_id: 11, actor_id: 5, recorded_at: '2026-10-28T10:00:00Z', next_review_date: '2027-10-28', ...body }); }
         else if (path.endsWith('/approvals')) { approvals.push({ id: approvals.length + 1, revision_id: 11, actor_id: 5, recorded_at: '2026-10-28T10:00:00Z', snapshot: { revision: structuredClone(record.revisions[0]) }, ...body }); }
         else if (path.endsWith('/register')) { record.registered_at = '2026-10-26T10:00:00Z'; record.internal_number = body.namespace_id ? 'XPPL-ADM-SOP-0001' : 'TEST/CD/2026/000001'; if (body.namespace_id) { record.revisions[0].full_identifier = 'XPPL-ADM-SOP-0001-R00'; } }
         else if (path.endsWith('/release')) { record.status = 'current'; record.current_revision_id = record.authoritative_revision_id = 11; record.revisions[0].status = 'current'; record.revisions[0].released_at = '2026-10-26T10:01:00Z'; }
@@ -490,4 +497,41 @@ it('shows reviews only in their revision history and hides completion controls f
     server();
     const draftWrapper = await render({ ...scope, permissions: ['controlled.reviews.record'] }); await show(draftWrapper);
     expect(draftWrapper.findAll('button').some(item => item.text() === en['controlledAction-reviews'])).toBe(false);
+    expect(draftWrapper.findAll('button').some(item => item.text() === en['controlledAction-adjust_review_date'])).toBe(false);
+});
+
+it('adjusts the review due date with CSRF, displays escaped adjustment history, and switches to Lao', async () => {
+    const fetch = server({ released: true, reviewSchedule: { status: 'overdue', policy_enabled: true, interval_months: 12, baseline: 'completion_date', next_review_date: '2027-10-26', due_soon_days: 30, eligible_for_adjustment: true } });
+    const wrapper = await render({ ...scope, permissions: ['controlled.reviews.record'] }); await show(wrapper);
+    expect(wrapper.text()).toContain(en['controlledReviewStatus-overdue']);
+    await button(wrapper, en['controlledAction-adjust_review_date']).trigger('click');
+    expect(wrapper.get('#controlled-current-review-date').element.value).toBe('26/10/2027');
+    await wrapper.get('#controlled-adjust-review-date').setValue('15/12/2027');
+    await wrapper.get('#controlled-adjust-review-reason').setValue('<script>Management alignment</script>');
+    await wrapper.get('#controlled-action-form').trigger('submit'); await flushPromises();
+    const [url, options] = fetch.mock.calls.find(([url, options]) => options.method === 'POST' && url.includes('/review-date-adjustments'));
+    expect(url).toContain('/controlled/1/revisions/11/review-date-adjustments');
+    expect(options.headers['X-CSRF-TOKEN']).toBe('sample-csrf');
+    expect(JSON.parse(options.body)).toEqual({ company_id: 4, site_id: 7, department_id: 12, lock_version: 3, new_review_date: '2027-12-15', reason: '<script>Management alignment</script>' });
+    expect(wrapper.text()).toContain(en.controlledReviewAdjustHistory);
+    expect(wrapper.text()).toContain('26/10/2027 → 15/12/2027');
+    expect(wrapper.text()).toContain('<script>Management alignment</script>');
+    expect(wrapper.find('script').exists()).toBe(false);
+    expect(wrapper.text()).toContain(en['controlledReviewStatus-current']);
+    expect(wrapper.text()).toContain(en.controlledReviewEmpty);
+    await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+    expect(wrapper.text()).toContain(lo.controlledReviewAdjustHistory);
+    expect(wrapper.text()).toContain(lo['controlledAction-adjust_review_date']);
+    expect(wrapper.text()).toContain(lo['controlledReviewStatus-current']);
+});
+
+it('hides review due date adjustment when unauthorized or when no due date is eligible', async () => {
+    server({ released: true, reviewSchedule: { status: 'awaiting_commencement', policy_enabled: true, interval_months: 12, baseline: 'completion_date', next_review_date: null, due_soon_days: 30, eligible_for_adjustment: false } });
+    const unscheduled = await render({ ...scope, permissions: ['controlled.reviews.record'] }); await show(unscheduled);
+    expect(unscheduled.text()).toContain(en['controlledReviewStatus-awaiting_commencement']);
+    expect(unscheduled.findAll('button').some(item => item.text() === en['controlledAction-adjust_review_date'])).toBe(false);
+
+    server({ released: true, reviewSchedule: { status: 'current', policy_enabled: true, interval_months: 12, baseline: 'completion_date', next_review_date: '2027-10-26', due_soon_days: 30, eligible_for_adjustment: true } });
+    const reader = await render({ ...scope, permissions: [] }); await show(reader);
+    expect(reader.findAll('button').some(item => item.text() === en['controlledAction-adjust_review_date'])).toBe(false);
 });

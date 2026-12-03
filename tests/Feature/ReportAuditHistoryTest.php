@@ -124,6 +124,7 @@ class ReportAuditHistoryTest extends TestCase
         $this->grant($actor, $scope->authorizationScope(), ['documents.audit.view', 'controlled.approvals.record', 'controlled.reviews.record']);
         $manager = app(ManageControlledDocuments::class);
         $revision = $record->revisions()->sole();
+        $revision->update(['review_date' => '2027-10-28']);
         foreach (['submitted', 'rejected', 'submitted', 'approved'] as $decision) {
             $record = $manager->recordApproval($actor, $scope, (string) $record->id, (string) $revision->id, ['lock_version' => $record->lock_version, 'decision' => $decision]);
         }
@@ -131,13 +132,15 @@ class ReportAuditHistoryTest extends TestCase
         app(ManageNumbering::class)->save($actor, $scope->authorizationScope(), ['register_id' => $record->register_id, 'purpose' => 'internal_register', 'reset_policy' => 'annual', 'prefix' => 'AUDIT/CD', 'padding' => 4, 'active' => true]);
         $record = $manager->register($actor, $scope, (string) $record->id, ['lock_version' => $record->lock_version]);
         $record = $manager->release($actor, $scope, (string) $record->id, ['lock_version' => $record->lock_version, 'revision_id' => $revision->id, 'reason' => 'Synthetic release']);
-        $manager->recordReview($actor, $scope, (string) $record->id, (string) $revision->id, ['lock_version' => $record->lock_version, 'outcome' => 'no_changes_required']);
+        $record = $manager->recordReview($actor, $scope, (string) $record->id, (string) $revision->id, ['lock_version' => $record->lock_version, 'outcome' => 'no_changes_required']);
+        $manager->adjustReviewDate($actor, $scope, (string) $record->id, (string) $revision->id, ['lock_version' => $record->lock_version, 'new_review_date' => '2027-12-15', 'reason' => 'Management review alignment']);
         $lookups = collect($this->getJson($this->report($record, [], 'reports/lookups'))->assertOk()->json('events'))->keyBy('value');
         $descriptions = [
             'approval_submitted' => ['Submitted / resubmitted for approval', 'ສົ່ງ / ສົ່ງຄືນເພື່ອອະນຸມັດ'],
             'approval_approved' => ['Revision approval recorded', 'ບັນທຶກການອະນຸມັດສະບັບ'],
             'approval_rejected' => ['Revision rejection recorded', 'ບັນທຶກການປະຕິເສດສະບັບ'],
             'review_completed' => ['Document review completed', 'ທົບທວນເອກະສານສຳເລັດ'],
+            'review_date_adjusted' => ['Document review due date adjusted', 'ປັບວັນຄົບກຳນົດທົບທວນເອກະສານ'],
         ];
         foreach ($descriptions as $event => [$english, $lao]) {
             $this->assertSame($english, $lookups[$event]['name_en']);

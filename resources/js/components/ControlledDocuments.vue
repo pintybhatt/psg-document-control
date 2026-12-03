@@ -47,10 +47,10 @@ const search = ref(''), status = ref(''), typeFilter = ref('');
 const namespaceId = ref('');
 const namespaceOptions = computed(() => [{ value: '', label: t('numberingLegacy') }, ...(detail.value?.xppl_namespaces ?? []).map(item => ({ value: item.id, label: item.prefix }))]);
 const detail = ref(null), audits = ref([]), related = ref([]), editing = ref(false), action = ref('');
-const approvals = ref([]), reviews = ref([]), execution = ref(null);
+const approvals = ref([]), reviews = ref([]), reviewAdjustments = ref([]), reviewSchedule = ref(null), execution = ref(null);
 const loading = ref(false), saving = ref(false), error = ref(''), fields = ref({});
 const replacements = ref([]), replacementSearch = ref('');
-const actionForm = reactive({ reason: '', revision_reason: '', change_description: '', status: 'obsolete', replaced_by_id: '', decision: '', outcome: 'no_changes_required', comments: '' });
+const actionForm = reactive({ reason: '', revision_reason: '', change_description: '', status: 'obsolete', replaced_by_id: '', decision: '', outcome: 'no_changes_required', comments: '', new_review_date: '' });
 const form = reactive({});
 const editor = ref(null);
 const selectedFile = ref(null), attachmentReason = ref(''), pendingUpload = ref(false), uploadError = ref('');
@@ -78,7 +78,22 @@ const draft = computed(() => detail.value?.revisions.find(item => item.status ==
 const authoritative = computed(() => detail.value?.revisions.find(item => item.id === detail.value.authoritative_revision_id));
 const editable = computed(() => ['draft', 'current'].includes(detail.value?.status));
 const reviewOptions = computed(() => ['no_changes_required', 'revision_required'].map(value => ({ value, label: t(`controlledReview-${value}`) })));
-const nextReview = computed(() => reviews.value.findLast(item => item.revision_id === authoritative.value?.id)?.next_review_date?.slice(0, 10) ?? authoritative.value?.review_date);
+const nextReview = computed(() => {
+    if (reviewSchedule.value && Object.prototype.hasOwnProperty.call(reviewSchedule.value, 'next_review_date')) {
+        return reviewSchedule.value.next_review_date;
+    }
+    const latestReview = reviews.value.findLast(item => item.revision_id === authoritative.value?.id);
+    const latestAdjustment = reviewAdjustments.value.findLast(item => item.revision_id === authoritative.value?.id);
+    if (latestAdjustment && (!latestReview || (latestAdjustment.document_version ?? 0) > (latestReview.document_version ?? 0))) {
+        return latestAdjustment.new_review_date?.slice(0, 10);
+    }
+    return latestReview?.next_review_date?.slice(0, 10) ?? authoritative.value?.review_date;
+});
+const canAdjustReviewDate = computed(() => Boolean(
+    authoritative.value
+    && can('controlled.reviews.record')
+    && (reviewSchedule.value ? reviewSchedule.value.eligible_for_adjustment : Boolean(nextReview.value))
+));
 const approvalOptions = computed(() => [
     ...(can('controlled.drafts.manage') ? ['submitted'] : []),
     ...(can('controlled.approvals.record') ? ['approved', 'rejected'] : []),
@@ -117,7 +132,7 @@ function fail(failure) {
     error.value = Object.values(fields.value).flat().find(value => /^(controlled|rbac|numbering|storage|approval)/.test(value)) ?? failure.message;
     if (!/^(controlled|rbac|numbering|storage|approval)/.test(error.value)) { error.value = 'rbacRequestFailed'; }
     if ([401, 403, 404, 419].includes(failure.status)) {
-        approvals.value = []; reviews.value = []; execution.value = null;
+        approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
         clearSelectedFile(); rows.value = []; detail.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; editing.value = false; action.value = '';
         if (failure.status !== 404) { controller?.abort(); emit('unauthorized', failure); }
     }
@@ -147,7 +162,7 @@ async function refreshCreateContext() {
     finally { if (!signal.aborted) { contextLoading.value = false; } }
 }
 async function reset() {
-    approvals.value = []; reviews.value = []; execution.value = null;
+    approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
     const reopenCreate = reopenCreateAfterScopeChange;
     reopenCreateAfterScopeChange = false;
     if (reopenCreate) { await refreshCreateContext(); return; }
@@ -165,15 +180,15 @@ async function reset() {
     catch (failure) { if (!signal.aborted) { fail(failure); } }
 }
 async function show(row) {
-    approvals.value = []; reviews.value = []; execution.value = null;
+    approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
     clearSelectedFile(); attachmentRevisionId.value = null;
     const signal = controller.signal;
     detail.value = null; audits.value = []; related.value = []; editing.value = false; action.value = ''; error.value = ''; fields.value = {}; loading.value = true;
-    try { const result = await request(url(`/${row.id}`), { signal }); if (!signal.aborted) { detail.value = { ...result.data, retention: result.retention }; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; await nextTick(); document.getElementById('controlled-detail-title')?.focus(); } }
+    try { const result = await request(url(`/${row.id}`), { signal }); if (!signal.aborted) { detail.value = { ...result.data, retention: result.retention }; audits.value = result.audits; related.value = result.related; execution.value = result.approval_execution ?? null; approvals.value = result.approvals ?? []; reviews.value = result.reviews ?? []; reviewAdjustments.value = result.review_adjustments ?? []; reviewSchedule.value = result.review_schedule ?? null; await nextTick(); document.getElementById('controlled-detail-title')?.focus(); } }
     catch (failure) { if (!signal.aborted) { fail(failure); } }
     finally { if (!signal.aborted) { loading.value = false; } }
 }
-async function back() { clearSelectedFile(); detail.value = null; audits.value = []; related.value = []; editing.value = false; action.value = ''; error.value = ''; await load(); }
+async function back() { clearSelectedFile(); detail.value = null; audits.value = []; related.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; editing.value = false; action.value = ''; error.value = ''; await load(); }
 async function edit(create = false) {
     clearSelectedFile();
     if (create) { detail.value = null; audits.value = []; related.value = []; }
@@ -235,7 +250,7 @@ async function mutate(path, body, method = 'POST') {
 }
 async function beginAction(value) {
     action.value = value; error.value = ''; fields.value = {};
-    Object.assign(actionForm, { reason: '', revision_reason: '', change_description: '', status: detail.value.status === 'current' ? 'obsolete' : 'archived', replaced_by_id: '' });
+    Object.assign(actionForm, { reason: '', revision_reason: '', change_description: '', status: detail.value.status === 'current' ? 'obsolete' : 'archived', replaced_by_id: '', new_review_date: '' });
     actionForm.outcome = 'no_changes_required';
     actionForm.decision = approvalOptions.value[0]?.value ?? ''; actionForm.comments = '';
     replacements.value = []; replacementSearch.value = '';
@@ -253,6 +268,10 @@ async function submitAction() {
     const body = { lock_version: detail.value.lock_version };
     if (action.value === 'reviews') {
         await mutate(`/${detail.value.id}/revisions/${authoritative.value.id}/reviews`, { ...body, outcome: actionForm.outcome, comments: actionForm.comments || null });
+        return;
+    }
+    if (action.value === 'adjust_review_date') {
+        await mutate(`/${detail.value.id}/revisions/${authoritative.value.id}/review-date-adjustments`, { ...body, new_review_date: actionForm.new_review_date, reason: actionForm.reason });
         return;
     }
     if (action.value === 'approvals') {
@@ -364,9 +383,13 @@ onBeforeUnmount(() => controller?.abort());
             </dl>
             <DocumentApprovalPanel v-if="execution" :execution="execution" :scope="scope" :csrf-token="csrfToken" kind="controlled" @failure="fail" @saved="show(detail)" />
             <DocumentRetentionDetails v-if="detail.retention" :retention="detail.retention" />
-            <p v-if="authoritative" class="text-sm">{{ t('controlledNextReview') }}: {{ formatDate(nextReview) }}</p>
+            <div v-if="authoritative || reviewSchedule" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                <p v-if="reviewSchedule">{{ t('controlledReviewStatus') }}: <span class="font-semibold">{{ t(`controlledReviewStatus-${reviewSchedule.status}`) }}</span></p>
+                <p v-if="authoritative">{{ t('controlledNextReview') }}: {{ formatDate(nextReview) }}</p>
+            </div>
             <div v-if="!action" class="flex flex-wrap gap-3">
                 <UiButton v-if="authoritative && can('controlled.reviews.record')" variant="secondary" :disabled="saving || loading || attachmentBusy" @click="beginAction('reviews')">{{ t('controlledAction-reviews') }}</UiButton>
+                <UiButton v-if="canAdjustReviewDate" variant="secondary" :disabled="saving || loading || attachmentBusy" @click="beginAction('adjust_review_date')">{{ t('controlledAction-adjust_review_date') }}</UiButton>
                 <UiButton v-if="!execution && draft && editable && approvalOptions.length" variant="secondary" :disabled="saving || loading || attachmentBusy" @click="beginAction('approvals')">{{ t('controlledAction-approvals') }}</UiButton>
                 <UiButton v-if="draft && editable && can('controlled.drafts.manage')" variant="secondary" :disabled="saving || loading || attachmentBusy" @click="edit()">{{ t('controlledEdit') }}</UiButton>
                 <SelectInput v-if="!detail.registered_at && detail.document_code && detail.xppl_namespaces?.length" v-model="namespaceId" :label="t('numberingSelection')" :options="namespaceOptions" :disabled="saving || loading || attachmentBusy" />
@@ -380,6 +403,7 @@ onBeforeUnmount(() => controller?.abort());
                 <p class="text-sm text-slate-700">{{ t(`controlledConfirm-${action}`) }}</p>
                 <fieldset :disabled="saving" class="grid gap-4 md:grid-cols-2">
                     <template v-if="action === 'reviews'"><SelectInput id="controlled-review-outcome" v-model="actionForm.outcome" :label="t('controlledReviewOutcome')" :options="reviewOptions" :error-key="fields.outcome?.[0]" required /><TextareaInput id="controlled-review-comments" v-model="actionForm.comments" :label="t('controlledApprovalComments')" maxlength="5000" :error-key="fields.comments?.[0]" /></template>
+                    <template v-if="action === 'adjust_review_date'"><TextInput id="controlled-current-review-date" :model-value="formatDate(nextReview)" :label="t('controlledCurrentReviewDate')" readonly /><TextInput id="controlled-adjust-review-date" v-model="actionForm.new_review_date" :label="t('controlledNewReviewDate')" type="date" :min="authoritative?.effective_date" allow-future :error-key="fields.new_review_date?.[0]" required /><TextareaInput id="controlled-adjust-review-reason" v-model="actionForm.reason" :label="t('controlledReviewAdjustReason')" maxlength="5000" :error-key="fields.reason?.[0]" class="md:col-span-2" required /></template>
                     <template v-if="action === 'approvals'"><SelectInput id="controlled-approval-decision" v-model="actionForm.decision" :label="t('controlledApprovalDecision')" :options="approvalOptions" required /><TextareaInput id="controlled-approval-comments" v-model="actionForm.comments" :label="t('controlledApprovalComments')" maxlength="5000" :error-key="fields.comments?.[0]" /></template>
                     <template v-if="action === 'revisions'"><TextareaInput v-for="field in ['revision_reason', 'change_description']" :id="`controlled-action-${field}`" :key="field" v-model="actionForm[field]" :label="t(`controlled-${field}`)" :error-key="fields[field]?.[0]" maxlength="5000" required /></template>
                     <TextareaInput v-if="['release', 'status'].includes(action)" id="controlled-action-reason" v-model="actionForm.reason" :label="t('controlledReason')" :error-key="fields.reason?.[0]" maxlength="5000" required />
@@ -398,6 +422,7 @@ onBeforeUnmount(() => controller?.abort());
                     <template v-if="revision.released_at"><div><dt class="text-sm text-slate-600">{{ t('controlledReleased') }}</dt><dd>{{ formatDateTime(revision.released_at) }} · {{ t('controlledActor') }} {{ revision.released_by }}</dd></div><div><dt class="text-sm text-slate-600">{{ t('controlledReason') }}</dt><dd class="whitespace-pre-wrap wrap-anywhere">{{ revision.release_reason }}</dd></div></template>
                 </dl>
                 <section class="mt-4 flex flex-col gap-2"><h4 class="font-semibold">{{ t('controlledReviewHistory') }}</h4><p v-if="!reviews.some(item => item.revision_id === revision.id)" class="text-sm text-slate-600">{{ t('controlledReviewEmpty') }}</p><article v-for="entry in reviews.filter(item => item.revision_id === revision.id)" :key="entry.id" class="rounded-lg border border-slate-200 p-3 text-sm"><p>{{ t(`controlledReview-${entry.outcome}`) }} · {{ formatDateTime(entry.recorded_at) }} · {{ t('controlledActor') }} {{ entry.actor_id }}</p><p class="whitespace-pre-wrap wrap-anywhere">{{ entry.comments || '—' }}</p><p>{{ t('controlledNextReview') }}: {{ formatDate(entry.next_review_date?.slice(0, 10)) }}</p></article></section>
+                <section v-if="reviewAdjustments.some(item => item.revision_id === revision.id)" class="mt-4 flex flex-col gap-2"><h4 class="font-semibold">{{ t('controlledReviewAdjustHistory') }}</h4><article v-for="entry in reviewAdjustments.filter(item => item.revision_id === revision.id)" :key="entry.id" class="rounded-lg border border-slate-200 p-3 text-sm"><p>{{ t('controlledReviewAdjustedLabel') }} · {{ formatDateTime(entry.recorded_at) }} · {{ entry.actor_name || `${t('controlledActor')} ${entry.actor_id}` }}</p><p>{{ formatDate(entry.previous_review_date?.slice(0, 10)) }} → {{ formatDate(entry.new_review_date?.slice(0, 10)) }}</p><p class="whitespace-pre-wrap wrap-anywhere">{{ entry.reason }}</p></article></section>
                 <section class="mt-4 flex flex-col gap-2"><h4 class="font-semibold">{{ t('controlledApprovalHistory') }}</h4><p v-if="!approvals.some(item => item.revision_id === revision.id)" class="text-sm text-slate-600">{{ t('controlledApprovalEmpty') }}</p><article v-for="entry in approvals.filter(item => item.revision_id === revision.id)" :key="entry.id" class="rounded-lg border border-slate-200 p-3 text-sm"><p>{{ t(`controlledApproval-${entry.decision}`) }} · {{ formatDateTime(entry.recorded_at) }} · {{ t('controlledActor') }} {{ entry.actor_id }}</p><p v-if="entry.snapshot?.workflow">{{ t('workflowVersion') }} {{ entry.snapshot.workflow.configuration_version }} · {{ t('workflowLevel') }} {{ entry.snapshot.workflow.level }}</p><p class="whitespace-pre-wrap wrap-anywhere">{{ entry.comments || '—' }}</p><p class="text-slate-600">{{ entry.snapshot?.revision?.title_en }}</p></article></section>
             </details>
             <section v-if="related.length" class="flex flex-col gap-2"><h3 class="font-semibold">{{ t('controlledRelationships') }}</h3><p v-for="item in related" :key="item.id">{{ t(`controlledRelation-${item.relationship}`) }}: <button type="button" :title="item.document_code" class="font-semibold text-teal-800 hover:underline" :disabled="loading || saving" @click="show(item)">{{ item.document_code }}</button></p></section>

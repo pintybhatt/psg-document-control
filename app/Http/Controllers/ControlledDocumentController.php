@@ -5,10 +5,12 @@ namespace App\Http\Controllers;
 use App\Authorization\CorrespondenceContexts;
 use App\Authorization\DocumentApprovals;
 use App\Authorization\DocumentRetention;
+use App\Authorization\DocumentReview;
 use App\Authorization\ManageControlledDocuments;
 use App\Http\Requests\ControlledDocumentRequest;
 use App\Http\Resources\ControlledDocumentResource;
 use App\Models\ControlledDocumentReview;
+use App\Models\ControlledDocumentReviewAdjustment;
 use App\Models\ControlledRevisionApproval;
 use App\Models\DocumentType;
 use App\Models\RegisterConfiguration;
@@ -84,8 +86,22 @@ class ControlledDocumentController extends Controller
         $focus = $model->revisions()->whereNull('released_at')->first() ?? $model->currentRevision;
 
         return response()->json(['data' => new ControlledDocumentResource($model), 'retention' => DocumentRetention::summarize($model),
+            'review_schedule' => DocumentReview::summarize($model),
             'approval_execution' => $focus ? app(DocumentApprovals::class)->panel($request->user(), $model, $focus) : null, 'audits' => $model->audits()->get(['id', 'revision_id', 'actor_id', 'action', 'reason', 'changed_fields', 'created_at']), 'related' => $related,
             'reviews' => ControlledDocumentReview::query()->whereIn('revision_id', $model->revisions()->select('id'))->orderBy('id')->get(['id', 'revision_id', 'actor_id', 'document_version', 'outcome', 'comments', 'recorded_at', 'interval_months', 'baseline', 'next_review_date']),
+            'review_adjustments' => ControlledDocumentReviewAdjustment::query()->whereIn('revision_id', $model->revisions()->select('id'))->with('actor:id,name')->orderBy('id')
+                ->get(['id', 'revision_id', 'actor_id', 'document_version', 'previous_review_date', 'new_review_date', 'reason', 'recorded_at'])
+                ->map(fn (ControlledDocumentReviewAdjustment $entry): array => [
+                    'id' => $entry->id,
+                    'revision_id' => $entry->revision_id,
+                    'actor_id' => $entry->actor_id,
+                    'actor_name' => $entry->actor?->name,
+                    'document_version' => $entry->document_version,
+                    'previous_review_date' => $entry->previous_review_date->format('Y-m-d'),
+                    'new_review_date' => $entry->new_review_date->format('Y-m-d'),
+                    'reason' => $entry->reason,
+                    'recorded_at' => $entry->recorded_at->toISOString(),
+                ])->values(),
             'approvals' => ControlledRevisionApproval::query()->whereIn('revision_id', $model->revisions()->select('id'))->orderBy('id')
                 ->get(['id', 'revision_id', 'actor_id', 'decision', 'document_version', 'comments', 'snapshot', 'recorded_at'])]);
     }
@@ -118,6 +134,11 @@ class ControlledDocumentController extends Controller
     public function recordReview(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource
     {
         return new ControlledDocumentResource($manager->recordReview($request->user(), $request->documentScope(), $record, $revision, $request->documentData()));
+    }
+
+    public function adjustReviewDate(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource
+    {
+        return new ControlledDocumentResource($manager->adjustReviewDate($request->user(), $request->documentScope(), $record, $revision, $request->documentData()));
     }
 
     public function recordApproval(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource
