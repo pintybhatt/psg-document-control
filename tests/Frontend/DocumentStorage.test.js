@@ -122,3 +122,68 @@ it('retries an initial attachment load failure without exposing custody controls
     expect(wrapper.text()).toContain(en.storageNoAttachments);
     expect(wrapper.text()).not.toContain(en.storagePhysical);
 });
+
+it('displays electronic filing reference and downloads using standardized server filename while preserving original filename', async () => {
+    const registeredVersion = {
+        ...version,
+        original_name: 'Scanned Letter.pdf',
+        download_name: 'XPPL-IN-2026-0001.pdf',
+    };
+    const fetch = vi.fn(async url => {
+        const path = new URL(url, 'http://localhost').pathname;
+        if (path.endsWith('/attachments')) {
+            return response({
+                data: [{ id: 'attachment-a', versions: [registeredVersion] }],
+                filing: {
+                    register: 'incoming',
+                    company: { name_en: 'XPPL', name_lo: 'XPPL ລາວ' },
+                    site: { name_en: 'Head Office', name_lo: 'ສຳນັກງານໃຫຍ່' },
+                    department: { name_en: 'Administration', name_lo: 'ພະແນກບໍລິຫານ' },
+                    category: { name_en: 'Correspondence', name_lo: 'ເອກະສານຕິດຕໍ່' },
+                    document_type: { name_en: 'Letter', name_lo: 'ຈົດໝາຍ' },
+                    identifier: 'XPPL/IN/2026/0001',
+                    revision: null,
+                    status: 'received',
+                },
+                writable: true,
+                capabilities: { preview: true, download: true },
+                max_upload_kb: 25600,
+            });
+        }
+        if (path.endsWith('/download')) {
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'Content-Disposition': 'attachment; filename="XPPL-IN-2026-0001.pdf"' }),
+                blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+            };
+        }
+        return response({ data: [], history: [], locations: [], people: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    URL.createObjectURL = vi.fn(() => 'blob:standardized');
+    URL.revokeObjectURL = vi.fn();
+    let capturedDownload = '';
+    const originalClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { capturedDownload = this.download; };
+
+    try {
+        const wrapper = await render();
+        await expand(wrapper);
+        expect(wrapper.get('[data-filing-reference]').text()).toContain(en.storageFilingReference);
+        expect(wrapper.get('[data-filing-reference]').text()).toContain('XPPL / Head Office / Administration');
+        expect(wrapper.get('[data-filing-reference]').text()).toContain('XPPL/IN/2026/0001');
+        expect(wrapper.text()).toContain('Scanned Letter.pdf');
+        expect(wrapper.text()).toContain('XPPL-IN-2026-0001.pdf');
+
+        await button(wrapper, en.storageDownload).trigger('click');
+        await flushPromises();
+        expect(capturedDownload).toBe('XPPL-IN-2026-0001.pdf');
+
+        await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+        expect(wrapper.get('[data-filing-reference]').text()).toContain(lo.storageFilingReference);
+        expect(wrapper.get('[data-filing-reference]').text()).toContain('ສຳນັກງານໃຫຍ່');
+    } finally {
+        HTMLAnchorElement.prototype.click = originalClick;
+    }
+});

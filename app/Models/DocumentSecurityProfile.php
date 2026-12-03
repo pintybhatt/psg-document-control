@@ -40,6 +40,18 @@ class DocumentSecurityProfile extends Model
         return new DocumentScope((int) $this->company_id, (int) $this->site_id, $this->department_id);
     }
 
+    /** @return BelongsTo<Company, $this> */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class, 'company_id');
+    }
+
+    /** @return BelongsTo<Site, $this> */
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(Site::class, 'site_id');
+    }
+
     /** @return BelongsTo<Department, $this> */
     public function department(): BelongsTo
     {

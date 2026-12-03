@@ -20,7 +20,11 @@ function createRequest(csrfToken) {
             return null;
         }
         if (response.ok && responseType === 'blob') {
-            return { blob: await response.blob(), pages: Number(response.headers.get('X-PDF-Pages')) };
+            return {
+                blob: await response.blob(),
+                pages: Number(response.headers?.get('X-PDF-Pages')),
+                filename: parseContentDispositionFilename(response.headers?.get('Content-Disposition')),
+            };
         }
         const data = await response.json();
         if (!response.ok) {
@@ -33,4 +37,25 @@ function createRequest(csrfToken) {
         }
         return data;
     };
+}
+
+function parseContentDispositionFilename(header) {
+    if (!header || typeof header !== 'string') {
+        return '';
+    }
+    const extended = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
+    if (extended?.[1]) {
+        try {
+            return decodeURIComponent(extended[1].trim().replace(/^"(.*)"$/, '$1'));
+        } catch {
+            // Fall back to standard filename parameter below.
+        }
+    }
+    const quoted = header.match(/filename\s*=\s*"([^"]+)"/i);
+    if (quoted?.[1]) {
+        return quoted[1];
+    }
+    const plain = header.match(/filename\s*=\s*([^;]+)/i);
+
+    return plain?.[1] ? plain[1].trim() : '';
 }

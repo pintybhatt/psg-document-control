@@ -100,7 +100,10 @@ Route::middleware(['auth:web', EnsureActiveUserSession::class])->group(function 
         Route::get('document-templates/sources', [TemplateCatalogueController::class, 'sources'])->name('templates.sources');
         Route::post('document-templates', [TemplateCatalogueController::class, 'store'])->name('templates.store');
         Route::get('document-templates/{template}', [TemplateCatalogueController::class, 'show'])->name('templates.show');
+        Route::patch('document-templates/{template}', [TemplateCatalogueController::class, 'update'])->name('templates.update');
+        Route::post('document-templates/{template}/versions', [TemplateCatalogueController::class, 'createReplacement'])->name('templates.versions.store');
         Route::post('document-templates/{template}/publish', [TemplateCatalogueController::class, 'publish'])->name('templates.publish');
+        Route::get('document-templates/{template}/preview', [TemplateCatalogueController::class, 'preview'])->middleware(AuditDocumentStorageRequests::class)->name('templates.preview');
         Route::get('document-templates/{template}/download', [TemplateCatalogueController::class, 'download'])->middleware(AuditDocumentStorageRequests::class)->name('templates.download');
         Route::post('document-templates/{template}/retire', [TemplateCatalogueController::class, 'retire'])->name('templates.retire');
         Route::get('document-search/lookups', [DocumentSearchController::class, 'lookups'])->name('document-search.lookups');

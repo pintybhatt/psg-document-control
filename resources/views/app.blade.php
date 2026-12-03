@@ -42,8 +42,8 @@
             'profile' => $page === 'profile' && auth()->check() ? app(\App\Authorization\UserProfile::class)->for(auth()->user()) : null,
             'reports' => ['endpoint' => route('api.v1.reports.index', [], false)],
             'search' => ['endpoint' => route('api.v1.document-search', [], false)],
-            'controlled' => ['endpoint' => route('api.v1.controlled.index', [], false), 'contexts' => route('api.v1.controlled.contexts', [], false)],
-            'outgoing' => ['incoming' => route('api.v1.incoming.index', [], false), 'endpoint' => route('api.v1.outgoing.index', [], false), 'contexts' => route('api.v1.outgoing.contexts', [], false)],
+            'controlled' => ['endpoint' => route('api.v1.controlled.index', [], false), 'contexts' => route('api.v1.controlled.contexts', [], false), 'templates' => route('api.v1.templates.index', [], false)],
+            'outgoing' => ['incoming' => route('api.v1.incoming.index', [], false), 'endpoint' => route('api.v1.outgoing.index', [], false), 'contexts' => route('api.v1.outgoing.contexts', [], false), 'templates' => route('api.v1.templates.index', [], false)],
             'incoming' => ['endpoint' => route('api.v1.incoming.index', [], false), 'contexts' => route('api.v1.incoming.contexts', [], false)],
             'administration' => $canAccessAdministration ? [
                 'organization' => route('api.v1.organization.index', ['kind' => 'companies'], false),

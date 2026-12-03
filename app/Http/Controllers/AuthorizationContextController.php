@@ -26,7 +26,7 @@ class AuthorizationContextController extends Controller
                 'company' => $scope->company?->only(['name_en', 'name_lo']), 'site' => $scope->site?->only(['name_en', 'name_lo']),
                 'permissions' => $access->permissions($request->user(), $scope),
                 'can_access_templates' => $scope->scope_type === 'site' && $access->allows($request->user(), 'templates.view', $scope)
-                    && app(MembershipAccess::class)->matches($request->user(), $scope),
+                    && ($access->isSystemAdministrator($request->user()) || app(MembershipAccess::class)->matches($request->user(), $scope)),
                 'can_manage_document_security' => $scope->scope_type === 'site' && in_array($scope->site_id, $securitySites, true),
             ];
         })] + ($access->isSystemAdministrator($request->user()) ? ['can_manage_organization' => true] : []));

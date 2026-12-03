@@ -1,6 +1,7 @@
 <script setup>
 import DocumentApprovalPanel from './DocumentApprovalPanel.vue';
 import DocumentStorage from './DocumentStorage.vue';
+import ApplicableTemplates from './ApplicableTemplates.vue';
 import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
@@ -10,6 +11,7 @@ import DocumentRetentionDetails from './DocumentRetentionDetails.vue';
 import TextInput from './ui/TextInput.vue';
 import TextareaInput from './ui/TextareaInput.vue';
 import SelectInput from './ui/SelectInput.vue';
+import FileUploadInput from './ui/FileUploadInput.vue';
 import UiButton from './ui/UiButton.vue';
 import PageBackButton from './ui/PageBackButton.vue';
 import StatusBadge from './ui/StatusBadge.vue';
@@ -26,7 +28,6 @@ import usersIcon from '@iconify-icons/flowbite/users-outline';
 import calendarIcon from '@iconify-icons/flowbite/calendar-month-outline';
 import filePenIcon from '@iconify-icons/flowbite/file-pen-outline';
 import paperClipIcon from '@iconify-icons/flowbite/paper-clip-outline';
-import uploadIcon from '@iconify-icons/flowbite/cloud-arrow-up-outline';
 import infoIcon from '@iconify-icons/flowbite/info-circle-outline';
 import { useNotifications } from './ui/useNotifications.js';
 
@@ -36,6 +37,7 @@ const props = defineProps({
     contextKey: { type: String, default: '' },
     departmentOptions: { type: Array, default: () => [] },
     endpoint: { type: String, required: true },
+    templatesEndpoint: { type: String, default: '' },
     csrfToken: { type: String, required: true },
 });
 const emit = defineEmits(['unauthorized', 'update:contextKey']);
@@ -481,6 +483,7 @@ onBeforeUnmount(() => controller?.abort());
         </template>
         <form v-if="editing" id="controlled-draft-form" ref="editor" class="flex flex-col gap-5" @submit.prevent="save">
             <FormHeader :icon="fileLinesIcon" :eyebrow="t('controlledTitle')" :title="t(detail ? 'controlledEdit' : 'controlledCreate')" :description="t('controlledDraftHelp')" />
+            <ApplicableTemplates :endpoint="templatesEndpoint" :scope="activeScope" :csrf-token="csrfToken" :disabled="saving || pendingUpload || attachmentBusy" />
             <FormSection :icon="tagIcon" :title="t('formSectionIdentification')" :description="t('formSectionIdentificationHelp')" :disabled="saving || pendingUpload || attachmentBusy">
                 <SelectInput id="controlled-department" v-model="departmentContext" :label="t('controlledOwnerDepartment')" :options="authorizedDepartmentOptions" :helper="t('documentDepartmentHelp')" :disabled="!!detail || saving" required />
                 <template v-if="!detail?.registered_at"><TextInput v-if="!automaticDraft" id="controlled-document_code" v-model="form.document_code" :label="t('controlled-document_code')" :error-key="fields.document_code?.[0]" maxlength="100" required /><SelectInput id="controlled-type" v-model="form.type_id" :label="t('documentType')" :options="typeOptions" :error-key="fields.type_id?.[0]" required /></template>
@@ -514,13 +517,14 @@ onBeforeUnmount(() => controller?.abort());
                     <div class="flex min-w-0 flex-col gap-0.5"><h3 id="controlled-attachment-title" class="font-semibold text-slate-900">{{ t('controlledAttachment') }} · {{ revisionLabel(draft) }}</h3><p class="text-sm text-slate-500">{{ t('controlledAttachmentHelp') }}</p></div>
                 </div>
                 <template v-if="can('documents.attachments.manage')">
-                    <label for="controlled-attachment-file" class="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-teal-300 bg-teal-50 px-4 py-8 text-center transition-colors hover:border-teal-500 has-focus-visible:border-teal-600 has-focus-visible:ring-2 has-focus-visible:ring-teal-600/30 has-disabled:cursor-not-allowed has-disabled:opacity-60 motion-reduce:transition-none">
-                        <Icon :icon="uploadIcon" aria-hidden="true" class="size-8 text-teal-700" />
-                        <span class="text-sm font-semibold text-teal-900">{{ t('storageFile') }}</span>
-                        <span v-if="selectedFile" class="max-w-full text-sm font-medium wrap-anywhere text-slate-800">{{ selectedFile.name }}</span>
-                        <span v-else class="text-xs text-slate-500" aria-hidden="true">PDF · DOC · DOCX · XLS · XLSX · JPG · PNG · WEBP · TIF · DWG · DXF</span>
-                        <input id="controlled-attachment-file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.dwg,.dxf" :disabled="saving" class="sr-only" @change="selectedFile = $event.target.files[0] ?? null" />
-                    </label>
+                    <FileUploadInput
+                        id="controlled-attachment-file"
+                        v-model="selectedFile"
+                        :label="t('storageFile')"
+                        helper="PDF · DOC · DOCX · XLS · XLSX · JPG · PNG · WEBP · TIF · DWG · DXF"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.dwg,.dxf"
+                        :disabled="saving"
+                    />
                     <TextInput v-if="selectedFile" id="controlled-attachment-reason" v-model="attachmentReason" :label="t('controlledAttachmentNote')" maxlength="2000" :disabled="saving" />
                 </template>
                 <p v-else class="text-sm text-slate-600">{{ t('controlledAttachmentPermission') }}</p>

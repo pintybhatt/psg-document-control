@@ -2,6 +2,7 @@
 import DocumentApprovalPanel from './DocumentApprovalPanel.vue';
 import CorrespondenceCorrection from './CorrespondenceCorrection.vue';
 import DocumentStorage from './DocumentStorage.vue';
+import ApplicableTemplates from './ApplicableTemplates.vue';
 import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
@@ -31,7 +32,7 @@ import { useNotifications } from './ui/useNotifications.js';
 import { useLocalization } from '../localization/index.js';
 import { createJsonClient } from '../utilities/jsonClient.js';
 
-const props = defineProps({ scope: { type: Object, required: true }, contexts: { type: Array, default: () => [] }, endpoint: { type: String, required: true }, csrfToken: { type: String, required: true }, incomingEndpoint: { type: String, default: '' }, contextKey: { type: String, default: '' }, departmentOptions: { type: Array, default: () => [] } });
+const props = defineProps({ scope: { type: Object, required: true }, contexts: { type: Array, default: () => [] }, endpoint: { type: String, required: true }, csrfToken: { type: String, required: true }, incomingEndpoint: { type: String, default: '' }, templatesEndpoint: { type: String, default: '' }, contextKey: { type: String, default: '' }, departmentOptions: { type: Array, default: () => [] } });
 const emit = defineEmits(['unauthorized', 'update:contextKey']);
 const { t, language } = useLocalization();
 const request = createJsonClient(props.csrfToken);
@@ -415,6 +416,7 @@ onBeforeUnmount(() => controller?.abort());
             <FormHeader :icon="fileExportIcon" :eyebrow="t('overview-outgoing')" :title="t(detail ? 'outgoingEdit' : 'outgoingCreate')" :description="t('outgoingDraftRules')">
                 <p v-if="activeScope.permissions.includes('documents.attachments.manage')" class="flex items-start gap-2 text-sm text-slate-600"><Icon :icon="infoIcon" aria-hidden="true" class="mt-0.5 size-4 shrink-0 text-teal-700" />{{ t('storageDraftHelp') }}</p>
             </FormHeader>
+            <ApplicableTemplates :endpoint="templatesEndpoint" :scope="activeScope" :csrf-token="csrfToken" :disabled="saving" />
             <FormSection :icon="tagIcon" :title="t('formSectionClassification')" :description="t('formSectionClassificationHelp')" :disabled="saving">
                 <SelectInput id="outgoing-department" v-model="departmentContext" :label="t('outgoingIssuingDepartment')" :options="authorizedDepartmentOptions" :helper="t('documentDepartmentHelp')" :disabled="!!detail || saving" required />
                 <SelectInput id="outgoing-type" v-model="form.type_id" :label="t('documentType')" :options="typeOptions" :helper="automaticOfficial ? t('outgoingOfficialTypeHelp') : undefined" :error-key="fields.type_id?.[0]" required />

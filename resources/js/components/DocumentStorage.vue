@@ -8,14 +8,15 @@ import UiButton from './ui/UiButton.vue';
 import TextInput from './ui/TextInput.vue';
 import TextareaInput from './ui/TextareaInput.vue';
 import SelectInput from './ui/SelectInput.vue';
+import FileUploadInput from './ui/FileUploadInput.vue';
 import PdfPreviewDialog from './ui/PdfPreviewDialog.vue';
 
 const props = defineProps({ endpoint: { type: String, required: true }, scope: { type: Object, required: true }, csrfToken: { type: String, required: true }, revisions: { type: Array, default: () => [] }, authoritativeRevision: { type: Number, default: null }, mode: { type: String, default: 'all' }, fixedRevision: { type: Number, default: null }, embedded: { type: Boolean, default: false }, disabled: { type: Boolean, default: false } });
 const emit = defineEmits(['failure', 'changed', 'busy']);
-const { t } = useLocalization();
+const { t, language } = useLocalization();
 const request = createJsonClient(props.csrfToken);
 const expanded = ref(props.mode === 'attachments'), busy = ref(false), loaded = ref(false), error = ref(''), success = ref('');
-const attachments = ref([]), copies = ref([]), history = ref([]), locations = ref([]), people = ref([]);
+const attachments = ref([]), filing = ref(null), copies = ref([]), history = ref([]), locations = ref([]), people = ref([]);
 const revisionId = ref(''), writable = ref(false), maxKb = ref(25600);
 const fileInput = ref(null), uploadOpen = ref(false), replacing = ref(null), selectedFile = ref(null), uploadReason = ref('');
 const copyOpen = ref(false), locationOpen = ref(false), selectedCopy = ref(null), action = ref('');
@@ -34,6 +35,16 @@ const correctionOptions = computed(() => choice(history.value.filter(row => row.
 const statusOptions = computed(() => ['stored', 'checked_out', 'missing'].map(value => ({ value, label: t(`storageStatus-${value}`) })));
 const needsCustodian = computed(() => action.value === 'checkout' || (action.value === 'transfer' && selectedCopy.value?.status === 'checked_out') || (action.value === 'correct' && custodyForm.status === 'checked_out'));
 const versions = attachment => attachment.versions.toReversed();
+const localized = item => item?.[language.value === 'lo' ? 'name_lo' : 'name_en'] || item?.name_en || '';
+const filingParts = computed(() => {
+    if (!filing.value) { return []; }
+    const org = [localized(filing.value.company), localized(filing.value.site), localized(filing.value.department)].filter(Boolean).join(' / ');
+    const register = filing.value.register ? t(`overview-${filing.value.register}`) : '';
+    const classification = [localized(filing.value.category), localized(filing.value.document_type)].filter(Boolean).join(' / ');
+    const reference = filing.value.identifier || t('controlledUnnumbered');
+    const status = filing.value.status ? t(`${filing.value.register}Status-${filing.value.status}`) : '';
+    return [org, register, classification, reference, status].filter(Boolean);
+});
 const initialRevision = () => props.fixedRevision ?? props.authoritativeRevision ?? props.revisions.at(-1)?.id ?? '';
 function url(path, extra = {}) {
     const data = { company_id: props.scope.company_id, site_id: props.scope.site_id, department_id: props.scope.department_id, ...(revisionId.value ? { revision_id: revisionId.value } : {}), ...extra };
@@ -45,7 +56,7 @@ function fail(failure) {
     error.value = Object.values(failure.fields ?? {}).flat().find(value => /^(storage|rbac)/.test(value)) ?? failure.message;
     if (!/^(storage|rbac)/.test(error.value)) { error.value = 'rbacRequestFailed'; }
     if ([401, 403, 404, 419].includes(failure.status)) {
-        attachments.value = []; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; people.value = []; locations.value = []; uploadOpen.value = false; action.value = ''; copyOpen.value = false; locationOpen.value = false; selectedFile.value = null; clearPreview();
+        attachments.value = []; filing.value = null; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; people.value = []; locations.value = []; uploadOpen.value = false; action.value = ''; copyOpen.value = false; locationOpen.value = false; selectedFile.value = null; clearPreview();
         emit('failure', failure);
     }
 }
@@ -56,7 +67,7 @@ async function load() {
     try {
         const [files, physical] = await Promise.all([props.mode === 'physical' ? null : request(url('attachments'), { signal }), props.mode === 'attachments' ? null : request(url('copies'), { signal })]);
         if (signal.aborted) { return; }
-        if (files) { attachments.value = files.data; capabilities.value = files.capabilities; writable.value = files.writable; maxKb.value = files.max_upload_kb; }
+        if (files) { attachments.value = files.data; filing.value = files.filing ?? null; capabilities.value = files.capabilities; writable.value = files.writable; maxKb.value = files.max_upload_kb; }
         if (physical) { copies.value = physical.data; history.value = physical.history; locations.value = physical.locations; people.value = physical.people; }
         loaded.value = true;
     } catch (failure) { if (!signal.aborted) { fail(failure); } }
@@ -64,6 +75,7 @@ async function load() {
 }
 async function toggle(event) { if (event.target !== event.currentTarget) { return; } expanded.value = event.target.open; if (expanded.value && !loaded.value) { await load(); } }
 function beginUpload(attachment = null) { replacing.value = attachment; uploadOpen.value = true; uploadReason.value = ''; selectedFile.value = null; error.value = ''; success.value = ''; }
+function cancelUpload() { uploadOpen.value = false; replacing.value = null; uploadReason.value = ''; selectedFile.value = null; error.value = ''; }
 async function upload() {
     if (props.disabled || busy.value || !selectedFile.value) { return; }
     if (!uploadReason.value.trim()) { error.value = 'storageValidation'; return; }
@@ -87,7 +99,7 @@ async function download(version) {
     try {
         const result = await request(url(`versions/${version.id}/download`), { signal, responseType: 'blob' });
         if (signal.aborted) { return; }
-        const objectUrl = URL.createObjectURL(result.blob); const link = document.createElement('a'); link.href = objectUrl; link.download = version.original_name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        const objectUrl = URL.createObjectURL(result.blob); const link = document.createElement('a'); link.href = objectUrl; link.download = result.filename || version.download_name || version.original_name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     } catch (failure) { if (!signal.aborted) { fail(failure); } }
     finally { if (!signal.aborted) { busy.value = false; } }
 }
@@ -111,8 +123,8 @@ async function changeCustody() {
     if (action.value === 'inventory') { body.observation = custodyForm.observation; } else { body.location_id = custodyForm.location_id; }
     await mutate(`copies/${selectedCopy.value.id}/events`, body);
 }
-watch(() => [props.endpoint, props.scope.key, props.fixedRevision], () => { controller.abort(); controller = new AbortController(); clearPreview(); loaded.value = false; attachments.value = []; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; locations.value = []; people.value = []; revisionId.value = initialRevision(); action.value = ''; uploadOpen.value = false; copyOpen.value = false; locationOpen.value = false; selectedFile.value = null; busy.value = false; error.value = ''; success.value = ''; if (expanded.value) { load(); } }, { immediate: true });
-watch(revisionId, () => { controller.abort(); controller = new AbortController(); clearPreview(); loaded.value = false; attachments.value = []; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; uploadOpen.value = false; action.value = ''; copyOpen.value = false; selectedFile.value = null; busy.value = false; if (expanded.value) { load(); } });
+watch(() => [props.endpoint, props.scope.key, props.fixedRevision], () => { controller.abort(); controller = new AbortController(); clearPreview(); loaded.value = false; attachments.value = []; filing.value = null; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; locations.value = []; people.value = []; revisionId.value = initialRevision(); action.value = ''; uploadOpen.value = false; copyOpen.value = false; locationOpen.value = false; selectedFile.value = null; busy.value = false; error.value = ''; success.value = ''; if (expanded.value) { load(); } }, { immediate: true });
+watch(revisionId, () => { controller.abort(); controller = new AbortController(); clearPreview(); loaded.value = false; attachments.value = []; filing.value = null; capabilities.value = { preview: false, download: false }; copies.value = []; history.value = []; uploadOpen.value = false; action.value = ''; copyOpen.value = false; selectedFile.value = null; busy.value = false; if (expanded.value) { load(); } });
 watch(busy, value => emit('busy', value), { immediate: true });
 onBeforeUnmount(() => { controller.abort(); clearPreview(); emit('busy', false); });
 </script>
@@ -130,15 +142,23 @@ onBeforeUnmount(() => { controller.abort(); clearPreview(); emit('busy', false);
             <p v-if="busy" role="status" class="text-sm">{{ t('uiLoading') }}</p>
             <template v-if="mode !== 'physical'">
             <div class="flex flex-wrap items-center justify-between gap-2"><h4 v-if="mode !== 'attachments'" class="font-semibold">{{ t('storageAttachments') }}</h4><UiButton v-if="can('documents.attachments.manage') && writable && !uploadOpen" variant="secondary" :disabled="busy || disabled" @click="beginUpload()">{{ t('storageUpload') }}</UiButton></div>
+            <p v-if="filingParts.length" data-filing-reference class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 wrap-anywhere"><span class="font-semibold text-slate-800">{{ t('storageFilingReference') }}:</span> {{ filingParts.join(' · ') }}</p>
             <p v-if="loaded && !writable" class="text-sm text-slate-600">{{ t('storageRevisionImmutable') }}</p>
             <p class="text-sm text-slate-600">{{ t('storageFormats', { size: Math.round(maxKb / 1024) }) }}</p>
             <p v-if="loaded && !attachments.length" class="text-sm text-slate-600">{{ t('storageNoAttachments') }}</p>
             <ul class="flex flex-col gap-3"><li v-for="attachment in attachments" :key="attachment.id" class="rounded-lg border border-slate-200 bg-white p-3">
                 <p class="font-medium wrap-anywhere">{{ attachment.versions.at(-1).original_name }}</p>
+                <p v-if="attachment.versions.at(-1).download_name && attachment.versions.at(-1).download_name !== attachment.versions.at(-1).original_name" class="mt-0.5 font-mono text-xs text-slate-600 wrap-anywhere">{{ t('storageDownloadName') }}: {{ attachment.versions.at(-1).download_name }}</p>
                 <div class="mt-2 flex flex-wrap gap-2"><UiButton v-if="capabilities.preview && attachment.versions.at(-1).previewable" variant="secondary" :disabled="busy || disabled" @click="openPreview(attachment.versions.at(-1))">{{ t('storagePreview') }}</UiButton><UiButton v-if="capabilities.download" variant="secondary" :disabled="busy || disabled" @click="download(attachment.versions.at(-1))">{{ t('storageDownload') }}</UiButton><UiButton v-if="writable && can('documents.attachments.manage')" variant="secondary" :disabled="busy || disabled" @click="beginUpload(attachment)">{{ t('storageReplace') }}</UiButton></div>
-                <details class="mt-3"><summary class="cursor-pointer text-sm text-teal-800">{{ t('storageFileHistory') }}</summary><ul class="mt-2 flex flex-col gap-3"><li v-for="version in versions(attachment)" :key="version.id" class="text-sm wrap-anywhere"><p>{{ t('storageVersion') }} {{ version.version }} · {{ version.original_name }} · {{ Math.ceil(version.size / 1024) }} KB</p><p>{{ formatDateTime(version.uploaded_at) }} · {{ t('controlledActor') }} {{ version.uploaded_by }}</p><p class="whitespace-pre-wrap">{{ version.reason }}</p><div class="mt-1 flex flex-wrap gap-2"><UiButton v-if="capabilities.preview && version.previewable" variant="secondary" :disabled="busy || disabled" @click="openPreview(version)">{{ t('storagePreview') }}</UiButton><UiButton v-if="capabilities.download" variant="secondary" :disabled="busy || disabled" @click="download(version)">{{ t('storageDownload') }}</UiButton></div></li></ul></details>
+                <details class="mt-3"><summary class="cursor-pointer text-sm text-teal-800">{{ t('storageFileHistory') }}</summary><ul class="mt-2 flex flex-col gap-3"><li v-for="version in versions(attachment)" :key="version.id" class="text-sm wrap-anywhere"><p>{{ t('storageVersion') }} {{ version.version }} · {{ version.original_name }} · {{ Math.ceil(version.size / 1024) }} KB</p><p v-if="version.download_name && version.download_name !== version.original_name" class="font-mono text-xs text-slate-600">{{ t('storageDownloadName') }}: {{ version.download_name }}</p><p>{{ formatDateTime(version.uploaded_at) }} · {{ t('controlledActor') }} {{ version.uploaded_by }}</p><p class="whitespace-pre-wrap">{{ version.reason }}</p><div class="mt-1 flex flex-wrap gap-2"><UiButton v-if="capabilities.preview && version.previewable" variant="secondary" :disabled="busy || disabled" @click="openPreview(version)">{{ t('storagePreview') }}</UiButton><UiButton v-if="capabilities.download" variant="secondary" :disabled="busy || disabled" @click="download(version)">{{ t('storageDownload') }}</UiButton></div></li></ul></details>
             </li></ul>
-            <component :is="embedded ? 'div' : 'form'" v-if="uploadOpen" id="storage-upload-form" class="grid gap-3 rounded-lg border border-teal-200 bg-white p-4" @submit.prevent="upload"><h4 class="font-semibold">{{ t(replacing ? 'storageReplace' : 'storageUpload') }}</h4><label class="flex flex-col gap-2 text-sm">{{ t('storageFile') }}<input ref="fileInput" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.dwg,.dxf" required :disabled="busy || disabled" class="ui-control max-w-full" @change="selectedFile = $event.target.files[0] ?? null" /></label><TextareaInput id="storage-upload-reason" v-model="uploadReason" :label="t('controlledReason')" required maxlength="2000" :disabled="busy || disabled" /><div class="flex gap-2"><UiButton :type="embedded ? 'button' : 'submit'" :loading="busy" :disabled="disabled" @click="embedded && upload()">{{ t('storageUpload') }}</UiButton><UiButton variant="secondary" :disabled="busy || disabled" @click="uploadOpen = false">{{ t('uiCancel') }}</UiButton></div></component>
+            <component :is="embedded ? 'div' : 'form'" v-if="uploadOpen" id="storage-upload-form" class="grid gap-3 rounded-lg border border-teal-200 bg-white p-4" @submit.prevent="upload">
+                <h4 class="font-semibold">{{ t(replacing ? 'storageReplace' : 'storageUpload') }}</h4>
+                <p v-if="replacing" class="text-xs text-slate-600 wrap-anywhere"><span class="font-semibold text-slate-700">{{ t('templateCurrentFile') }}:</span> {{ replacing.versions.at(-1).original_name }}</p>
+                <FileUploadInput id="storage-upload-file" ref="fileInput" v-model="selectedFile" :label="t('storageFile')" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.tif,.tiff,.dwg,.dxf" required :disabled="busy || disabled" />
+                <TextareaInput id="storage-upload-reason" v-model="uploadReason" :label="t('controlledReason')" required maxlength="2000" :disabled="busy || disabled" />
+                <div class="flex gap-2"><UiButton :type="embedded ? 'button' : 'submit'" :loading="busy" :disabled="disabled" @click="embedded && upload()">{{ t('storageUpload') }}</UiButton><UiButton variant="secondary" :disabled="busy || disabled" @click="cancelUpload">{{ t('uiCancel') }}</UiButton></div>
+            </component>
             </template>
             <template v-if="mode !== 'attachments'">
             <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4"><h3 class="font-semibold">{{ t('storagePhysical') }}</h3><UiButton v-if="can('documents.custody.manage')" variant="secondary" :disabled="busy || disabled" @click="beginCopy">{{ t('storageAddCopy') }}</UiButton></div>

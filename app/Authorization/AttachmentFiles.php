@@ -3,6 +3,7 @@
 namespace App\Authorization;
 
 use App\Models\AttachmentVersion;
+use App\Models\DocumentTemplateFile;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -89,6 +90,18 @@ class AttachmentFiles
         }
     }
 
+    /** @return array{original_name: string, mime_type: string, size: int, sha256: string} */
+    public function inspectTemplate(UploadedFile $file): array
+    {
+        $metadata = $this->inspect($file);
+        $extension = strtolower(pathinfo($metadata['original_name'], PATHINFO_EXTENSION));
+        if ((TemplateCatalogue::SUPPORTED_FORMATS[$extension] ?? null) !== $metadata['mime_type']) {
+            $this->invalid();
+        }
+
+        return $metadata;
+    }
+
     public function key(string $id): string
     {
         if (! Str::isUuid($id)) {
@@ -98,16 +111,37 @@ class AttachmentFiles
         return 'objects/'.$id;
     }
 
+    public function templateKey(string $id): string
+    {
+        if (! Str::isUuid($id)) {
+            throw new RuntimeException('Invalid private template file identity.');
+        }
+
+        return 'templates/'.$id;
+    }
+
     /** @return resource */
     public function verifiedStream(AttachmentVersion $version): mixed
     {
-        $stream = Storage::disk('documents')->readStream($this->key($version->id));
+        return $this->verifiedStreamForKey($this->key($version->id), (int) $version->size, $version->sha256);
+    }
+
+    /** @return resource */
+    public function verifiedTemplateStream(DocumentTemplateFile $file): mixed
+    {
+        return $this->verifiedStreamForKey($this->templateKey($file->id), (int) $file->size, $file->sha256);
+    }
+
+    /** @return resource */
+    private function verifiedStreamForKey(string $key, int $expectedSize, string $expectedSha256): mixed
+    {
+        $stream = Storage::disk('documents')->readStream($key);
         if (! is_resource($stream)) {
             throw new RuntimeException('Attachment unavailable.');
         }
         $hash = hash_init('sha256');
         $size = hash_update_stream($hash, $stream);
-        if ($size !== $version->size || ! hash_equals($version->sha256, hash_final($hash))) {
+        if ($size !== $expectedSize || ! hash_equals($expectedSha256, hash_final($hash))) {
             fclose($stream);
             throw new RuntimeException('Attachment integrity failure.');
         }
@@ -117,8 +151,24 @@ class AttachmentFiles
     }
 
     /** @param resource $stream */
-    public function contentResponse(AttachmentVersion $version, mixed $stream, bool $preview = false): StreamedResponse
+    public function contentResponse(AttachmentVersion $version, mixed $stream, bool $preview = false, ?string $downloadName = null): StreamedResponse
     {
+        return $this->streamResponse($version->mime_type, (int) $version->size, $version->original_name, $stream, $preview, $downloadName);
+    }
+
+    /** @param resource $stream */
+    public function templateFileResponse(DocumentTemplateFile $file, mixed $stream, ?string $downloadName = null, bool $preview = false): StreamedResponse
+    {
+        return $this->streamResponse($file->mime_type, (int) $file->size, $file->original_name, $stream, $preview, $downloadName);
+    }
+
+    /** @param resource $stream */
+    private function streamResponse(string $mimeType, int $size, string $originalName, mixed $stream, bool $preview = false, ?string $downloadName = null): StreamedResponse
+    {
+        $filename = $downloadName !== null && trim($downloadName) !== '' ? $downloadName : $originalName;
+        $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION) ?: pathinfo($originalName, PATHINFO_EXTENSION));
+        $fallback = DocumentFilename::asciiFallback($filename, $extension);
+
         return response()->stream(function () use ($stream): void {
             try {
                 fpassthru($stream);
@@ -126,9 +176,9 @@ class AttachmentFiles
                 fclose($stream);
             }
         }, 200, [
-            'Content-Type' => $version->mime_type,
-            'Content-Length' => (string) $version->size,
-            'Content-Disposition' => HeaderUtils::makeDisposition($preview ? 'inline' : 'attachment', $version->original_name, 'document.'.pathinfo($version->original_name, PATHINFO_EXTENSION)),
+            'Content-Type' => $mimeType,
+            'Content-Length' => (string) $size,
+            'Content-Disposition' => HeaderUtils::makeDisposition($preview ? 'inline' : 'attachment', $filename, $fallback),
             'Cache-Control' => 'private, no-store, max-age=0', 'Pragma' => 'no-cache',
             'X-Content-Type-Options' => 'nosniff', 'Referrer-Policy' => 'no-referrer',
             'Content-Security-Policy' => "sandbox; default-src 'none'; frame-ancestors 'self'",
