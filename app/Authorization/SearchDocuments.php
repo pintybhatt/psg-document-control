@@ -211,7 +211,7 @@ class SearchDocuments
             $union = $union ? $union->unionAll($query) : $query;
         }
         if ($union === null) {
-            $union = DB::table('controlled_documents as d')->selectRaw('d.id, d.created_at, d.document_code as number, NULL as document_date, ? as register', ['controlled'])->whereRaw('1 = 0');
+            $union = DB::table('controlled_documents as d')->selectRaw('d.id, d.created_at, d.type_id, d.profile_id, d.internal_number, d.current_revision_id, d.document_code as number, NULL as document_date, NULL as title_en, NULL as title_lo, NULL as status, NULL as authoritative_revision, ? as register', ['controlled'])->whereRaw('1 = 0');
         }
         $query = DB::query()->fromSub($union, 'results');
         match ($filters['sort'] ?? 'recent') {

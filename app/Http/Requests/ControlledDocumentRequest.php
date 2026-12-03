@@ -59,6 +59,9 @@ class ControlledDocumentRequest extends FormRequest
         if ($allowsAllDepartments && $this->boolean('all_departments')) {
             $rules['department_id'] = ['prohibited'];
         }
+        if ($allowsAllDepartments) {
+            $rules['language'] = ['sometimes', Rule::in(['en', 'lo'])];
+        }
         if ($this->isMethod('GET')) {
             $rules += ['page' => ['sometimes', 'integer', 'min:1'], 'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
                 'search' => ['nullable', 'string', 'max:200'], 'status' => ['nullable', Rule::in(['draft', 'current', 'superseded', 'obsolete', 'archived'])], 'type_id' => ['nullable', 'integer']];

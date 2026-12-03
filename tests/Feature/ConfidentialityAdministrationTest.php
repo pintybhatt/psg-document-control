@@ -150,6 +150,10 @@ class ConfidentialityAdministrationTest extends TestCase
         $this->postJson('/api/v1/confidentiality/clearances', $scope + ['user_id' => $target->id, 'classification' => 'highly_confidential'])->assertCreated();
         $this->postJson($this->endpoint($base, $scope), ['user_id' => $target->id, 'operations' => ['metadata', 'preview'], 'expires_at' => now()->addHour()->toISOString()])->assertCreated();
         $this->getJson($this->endpoint($base, $scope))->assertOk()->assertJsonCount(2, 'data');
+        $this->getJson($this->endpoint($base, $scope + ['sort_by' => 'access', 'sort_direction' => 'asc', 'per_page' => 1]))
+            ->assertOk()->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.operation', 'metadata');
+        $this->getJson($this->endpoint('documents', $scope + ['sort_by' => 'title', 'sort_direction' => 'asc', 'language' => 'lo']))
+            ->assertOk()->assertJsonPath('data.0.id', $record->id);
         $descriptor = DocumentSecurityDescriptor::fromProfile($record->profile);
         $access = app(DocumentAccess::class);
         $this->assertTrue($access->allows($target, $descriptor, 'metadata'));

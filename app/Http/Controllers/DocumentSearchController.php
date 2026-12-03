@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Authorization\SearchDocuments;
 use App\Http\Requests\DocumentSearchRequest;
+use App\Http\TableSort;
 use App\Models\DocumentSecurityProfile;
 use App\Models\DocumentType;
 use App\Models\PhysicalCopy;
@@ -27,7 +28,22 @@ class DocumentSearchController extends Controller
     public function index(DocumentSearchRequest $request, SearchDocuments $search): JsonResponse
     {
         $scope = $request->documentScope();
-        $page = $search->query($request->user(), $scope, $request->validated())->paginate($request->integer('per_page', 10));
+        $query = $search->query($request->user(), $scope, $request->validated());
+        $lao = $request->input('language') === 'lo';
+        $category = TableSort::localizedText('c.name_en', 'c.name_lo', $lao);
+        $type = TableSort::localizedText('t.name_en', 't.name_lo', $lao);
+        if (TableSort::apply($query, $request, [
+            'register' => 'register',
+            'number' => TableSort::identifier("NULLIF(number, '')", $query->getConnection()->getDriverName()),
+            'title' => TableSort::localizedText('title_en', 'title_lo', $lao),
+            'type' => ["(SELECT {$category} FROM document_types t JOIN document_categories c ON c.id = t.category_id WHERE t.id = results.type_id)",
+                "(SELECT {$type} FROM document_types t WHERE t.id = results.type_id)"],
+            'document_date' => 'document_date',
+            'status' => TableSort::documentStatus('status'),
+        ], 'searchValidation')) {
+            $query->orderBy('register')->orderBy('id');
+        }
+        $page = $query->paginate($request->integer('per_page', 10));
         $search->auditResults($request->user(), $scope, $page->getCollection()->pluck('profile_id')->all());
         $types = DocumentType::with('category')->whereIn('id', $page->getCollection()->pluck('type_id'))->get()->keyBy('id');
         $profiles = DocumentSecurityProfile::query()->whereIn('id', $page->getCollection()->pluck('profile_id'))

@@ -966,6 +966,8 @@ export default {
     uiPreviewSaved: 'Sample form validated. No data was saved.',
     uiEmpty: 'No records to display.',
     uiTableHelp: 'Use column header buttons to sort. Scroll horizontally to see more columns.',
+    uiSortInvalid: 'Choose a supported sort column and direction.',
+    uiTableScrollHelp: 'Scroll horizontally to see more columns.',
     uiSortAscending: 'Sort {column} ascending',
     uiSortDescending: 'Sort {column} descending',
     uiPageSummary: 'Page {page} of {pages} · {total} records',

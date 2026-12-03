@@ -208,6 +208,12 @@ class DocumentReportingTest extends TestCase
         $record->revisions->last()->update(['review_date' => '2027-10-30']);
         $this->getJson($this->reportUrl($record, 'reports', ['view' => 'revisions', 'register' => 'controlled']))->assertOk()->assertJsonPath('meta.total', 2)->assertJsonPath('summary.total', 1)->assertJsonPath('summary.draft_revisions', 1);
 
+        $sorted = ['view' => 'revisions', 'register' => 'controlled', 'sort_by' => 'revision_identifier', 'sort_direction' => 'desc', 'per_page' => 1];
+        $this->getJson($this->reportUrl($record, 'reports', $sorted))->assertOk()->assertJsonPath('data.0.revision_identifier', 'R01');
+        $this->getJson($this->reportUrl($record, 'reports', $sorted + ['page' => 2]))->assertOk()->assertJsonPath('data.0.revision_identifier', 'R00');
+        $this->getJson($this->reportUrl($record, 'reports', array_replace($sorted, ['view' => 'documents'])))
+            ->assertUnprocessable()->assertJsonValidationErrors('sort_by');
+
         $this->getJson($this->reportUrl($record))->assertOk()->assertJsonPath('totals.controlled', 1)->assertJsonPath('totals.authoritative', 1)->assertJsonPath('totals.draft_documents', 1)->assertJsonPath('totals.review_overdue', 1)->assertJsonPath('totals.review_soon', 0)->assertJsonCount(1, 'reviews');
         $record = $manager->release($actor, $scope, (string) $record->id, ['lock_version' => $record->lock_version, 'revision_id' => $record->revisions->last()->id, 'reason' => 'Release reviewed procedure']);
         $this->getJson($this->reportUrl($record))->assertOk()->assertJsonPath('totals.controlled', 1)->assertJsonPath('totals.authoritative', 1)->assertJsonPath('totals.draft_documents', 0)->assertJsonPath('totals.review_overdue', 0);
@@ -236,7 +242,7 @@ class DocumentReportingTest extends TestCase
         [$record, $actor] = $this->fixture();
         $record->update(['subject' => '=HYPERLINK("https://example.test", "Synthetic")']);
         $this->grant($actor, $record->profile->documentScope()->authorizationScope(), ['reports.view']);
-        $response = $this->get($this->reportUrl($record, 'reports/export', ['format' => $format, 'language' => $language, 'register' => 'incoming', 'date_from' => '2026-10-01']))->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $response = $this->get($this->reportUrl($record, 'reports/export', ['format' => $format, 'language' => $language, 'register' => 'incoming', 'date_from' => '2026-10-01', 'sort_by' => 'title', 'sort_direction' => 'desc']))->assertOk()->assertHeader('Cache-Control', 'no-store, private');
         if ($format === 'xlsx') {
             $path = tempnam(sys_get_temp_dir(), 'dcms-report-');
             try {

@@ -74,6 +74,9 @@ class MembershipAdministrationTest extends TestCase
         $this->patchJson('/api/v1/memberships/'.$id, $this->scopeData($scope) + ['active' => true])->assertOk()->assertJsonPath('data.effective', true);
         $this->deleteJson('/api/v1/memberships/'.$id, $this->scopeData($scope))->assertNoContent();
 
+        $this->getJson($this->scopedUrl('memberships', $scope).'&sort_by=department_name&sort_direction=desc&language=lo')
+            ->assertOk()->assertJsonPath('data.0.id', $id);
+
         $membership = OrganizationMembership::query()->findOrFail($id);
         $this->assertFalse($membership->active);
         $this->assertSame($actor->id, $membership->created_by);

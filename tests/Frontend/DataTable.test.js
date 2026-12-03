@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import { h, ref } from 'vue';
 import DataTable from '../../resources/js/components/ui/DataTable.vue';
 import { createLocalization } from '../../resources/js/localization/index.js';
 
@@ -46,6 +46,40 @@ describe('enterprise data table', () => {
         expect(document.activeElement).toBe(sortButton.element);
         expect(sortButton.attributes('aria-label')).toBe('Sort Reference ascending');
         expect(wrapper.get('tbody tr').findAll('td')[1].text()).toBe('02/01/2026');
+    });
+
+    it('reserves the same indicator width in every direction and leaves fixed headers plain', async () => {
+        const wrapper = render();
+        const buttons = wrapper.findAll('th button');
+        const indicator = button => button.get('svg[aria-hidden="true"]');
+        await flushPromises();
+        const neutral = indicator(buttons[0]).html();
+
+        expect(indicator(buttons[0]).classes()).toContain('size-4');
+        expect(wrapper.findAll('th')[2].find('svg').exists()).toBe(false);
+        await buttons[0].trigger('click');
+        const ascending = indicator(buttons[0]).html();
+        expect(ascending).not.toBe(neutral);
+        expect(indicator(buttons[1]).html()).toBe(neutral);
+        await buttons[0].trigger('click');
+        expect(indicator(buttons[0]).html()).not.toBe(ascending);
+        expect(indicator(buttons[0]).classes()).toContain('size-4');
+        expect(wrapper.findAll('[aria-sort]')).toHaveLength(1);
+    });
+
+    it('sorts numeric values with stable ties and leaves empty values last', async () => {
+        const sample = [{ id: 1, count: 100 }, { id: 2, count: 2.5 }, { id: 3, count: 2.5 }, { id: 4, count: null }];
+        const wrapper = render({
+            columns: [{ key: 'count', label: 'Count', type: 'number', sortable: true }],
+            rows: sample, pagination: false,
+        }, { 'cell-count': ({ row }) => h('span', `${row.count ?? '—'} (${row.id})`) });
+        const rowLabels = () => wrapper.findAll('tbody tr').map(row => row.text());
+        await wrapper.get('th button').trigger('click');
+        expect(rowLabels()).toEqual(['2.5 (2)', '2.5 (3)', '100 (1)', '— (4)']);
+        await wrapper.get('th button').trigger('click');
+        expect(rowLabels()).toEqual(['100 (1)', '2.5 (2)', '2.5 (3)', '— (4)']);
+        expect(wrapper.get('th').classes()).toContain('text-right');
+        expect(wrapper.get('td').classes()).toContain('tabular-nums');
     });
 
     it('sorts naturally in both directions before pagination without mutating the input rows', async () => {

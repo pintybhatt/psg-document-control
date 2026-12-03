@@ -9,6 +9,7 @@ use App\Authorization\DocumentReview;
 use App\Authorization\ManageControlledDocuments;
 use App\Http\Requests\ControlledDocumentRequest;
 use App\Http\Resources\ControlledDocumentResource;
+use App\Http\TableSort;
 use App\Models\ControlledDocumentReview;
 use App\Models\ControlledDocumentReviewAdjustment;
 use App\Models\ControlledRevisionApproval;
@@ -36,14 +37,30 @@ class ControlledDocumentController extends Controller
             $request->filled('department_id') ? $request->integer('department_id') : null,
             $request->boolean('all_departments')
         );
-        $paginator = $manager->listingQuery($request->user(), $contexts)
+        $query = $manager->listingQuery($request->user(), $contexts)
             ->when($request->filled('status'), fn (Builder $query): Builder => $query->where('controlled_documents.status', $request->input('status')))
             ->when($request->filled('type_id'), fn (Builder $query): Builder => $query->where('controlled_documents.type_id', $request->integer('type_id')))
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $term = '%'.$request->input('search').'%';
                 $query->where(fn (Builder $query): Builder => $query->where('controlled_documents.document_code', 'like', $term)->orWhere('controlled_documents.internal_number', 'like', $term)
                     ->orWhereHas('revisions', fn (Builder $query): Builder => $query->where('title_en', 'like', $term)->orWhere('title_lo', 'like', $term)));
-            })->orderByDesc('controlled_documents.id')->paginate($perPage, ['*'], 'page', $page);
+            });
+
+        $lastRevision = '(SELECT %s FROM controlled_revisions WHERE document_id = controlled_documents.id ORDER BY revision_number DESC LIMIT 1)';
+        $revision = 'COALESCE(authoritative_rev.revision_number, '.sprintf($lastRevision, 'revision_number').')';
+        $title = $request->input('language') === 'lo' ? "COALESCE(NULLIF(title_lo, ''), NULLIF(title_en, ''))" : "NULLIF(title_en, '')";
+        $currentTitle = str_replace(['title_en', 'title_lo'], ['authoritative_rev.title_en', 'authoritative_rev.title_lo'], $title);
+
+        TableSort::apply($query, $request, [
+            'document_code' => [...TableSort::identifier("NULLIF(controlled_documents.document_code, '')", $query->getQuery()->getConnection()->getDriverName()), $revision],
+            'title' => "CASE WHEN authoritative_rev.id IS NOT NULL THEN {$currentTitle} ELSE ".sprintf($lastRevision, $title).' END',
+            'department' => TableSort::departmentName('controlled_documents', $request->input('language') === 'lo'),
+            'revision' => $revision,
+            'status' => TableSort::documentStatus('controlled_documents.status'),
+            'effective_review_date' => DocumentReview::effectiveReviewDateSql('authoritative_rev'),
+        ], 'controlledValidation');
+
+        $paginator = $query->orderByDesc('controlled_documents.id')->paginate($perPage, ['*'], 'page', $page);
 
         $rows = [];
         foreach ($paginator->items() as $record) {

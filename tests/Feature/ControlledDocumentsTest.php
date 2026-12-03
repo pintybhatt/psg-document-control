@@ -542,6 +542,17 @@ class ControlledDocumentsTest extends TestCase
         $this->getJson($allUrl)->assertForbidden();
     }
 
+    public function test_document_code_sort_uses_numeric_suffixes_for_unpadded_codes(): void
+    {
+        $this->fixture();
+        $codeTen = $this->postJson($this->url(), array_replace($this->payload(), ['document_code' => 'TEST-SOP-10']))->assertCreated()->json('data.id');
+        $codeTwo = $this->postJson($this->url(), array_replace($this->payload(), ['document_code' => 'TEST-SOP-2']))->assertCreated()->json('data.id');
+
+        $url = $this->url().'&sort_by=document_code&sort_direction=';
+        $this->getJson($url.'asc')->assertOk()->assertJsonPath('data.0.id', $codeTwo)->assertJsonPath('data.1.id', $codeTen);
+        $this->getJson($url.'desc')->assertOk()->assertJsonPath('data.0.id', $codeTen)->assertJsonPath('data.1.id', $codeTwo);
+    }
+
     public function test_all_authorized_departments_listing_supports_filters_pagination_and_effective_review_dates(): void
     {
         $this->fixture();
@@ -604,6 +615,16 @@ class ControlledDocumentsTest extends TestCase
         $this->assertNull($byId[$draftIt['id']]['effective_review_date']);
         $this->assertSame('2027-08-20', $byId[$releasedIt['id']]['effective_review_date']);
         $this->assertSame('2028-02-29', $byId[$releasedAdm['id']]['effective_review_date']);
+        $this->getJson($allUrl.'&sort_by=effective_review_date&sort_direction=asc&per_page=1')->assertOk()
+            ->assertJsonPath('meta.total', 3)->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=effective_review_date&sort_direction=desc')->assertOk()
+            ->assertJsonPath('data.0.id', $releasedAdm['id'])->assertJsonPath('data.1.id', $releasedIt['id'])->assertJsonPath('data.2.id', $draftIt['id']);
+        $this->getJson($allUrl.'&sort_by=title&sort_direction=asc&language=en')->assertOk()->assertJsonPath('data.0.id', $releasedAdm['id']);
+        $this->getJson($allUrl.'&sort_by=revision&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=document_code&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=department&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $releasedAdm['id']);
+        $this->getJson($allUrl.'&sort_by=status&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $draftIt['id']);
+        $this->getJson($allUrl.'&sort_by=review_date&sort_direction=asc')->assertUnprocessable()->assertJsonValidationErrors('sort_by');
 
         // Search, status, and type_id filters work across authorized departments.
         $this->getJson($allUrl.'&search='.urlencode('ສຳຮອງຂໍ້ມູນ'))->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $releasedIt['id']);

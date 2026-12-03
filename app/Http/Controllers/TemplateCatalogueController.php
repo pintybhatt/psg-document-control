@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Authorization\TemplateCatalogue;
 use App\Http\Requests\TemplateCatalogueRequest;
 use App\Http\Resources\DocumentTemplateResource;
+use App\Http\TableSort;
 use App\Models\DocumentTemplateAudit;
 use App\Models\StorageEvent;
 use Illuminate\Http\JsonResponse;
@@ -20,7 +21,13 @@ class TemplateCatalogueController extends Controller
         $perPage = $request->integer('per_page', 10);
         $rows = [];
         $total = 0;
-        foreach ($catalogue->query($scope)->orderByDesc('id')->lazy() as $template) {
+        $query = $catalogue->query($scope);
+        TableSort::apply($query, $request, [
+            'name' => TableSort::localizedText('name_en', 'name_lo', $request->input('language') === 'lo'),
+            'purpose' => "NULLIF(purpose, '')",
+            'state' => "CASE WHEN status = 'retired' THEN 2 WHEN EXISTS (SELECT 1 FROM document_template_publications WHERE template_id = document_templates.id) THEN 1 ELSE 0 END",
+        ]);
+        foreach ($query->orderByDesc('id')->lazy() as $template) {
             if ($catalogue->visible($request->user(), $scope, $template)) {
                 if ($total >= ($page - 1) * $perPage && count($rows) < $perPage) {
                     $rows[] = $template;

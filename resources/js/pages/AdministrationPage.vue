@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import UiButton from '../components/ui/UiButton.vue';
 import IconButton from '../components/ui/IconButton.vue';
@@ -89,6 +90,8 @@ const recommendations = ref({});
 const recommendationPreview = ref(false);
 const recommendationApplied = ref(false);
 const assignments = ref([]);
+const roleSorting = useTableSort();
+const assignmentSorting = useTableSort();
 const rolePage = ref(1);
 const roleTotal = ref(0);
 const assignmentPage = ref(1);
@@ -131,16 +134,26 @@ const scopeLabel = scope => scope.scope_type === 'global' ? t('rbacGlobal')
 const scopeOptions = computed(() => contexts.value.map(scope => ({ value: scope.scope_key, label: scopeLabel(scope) })));
 const roleRows = computed(() => roles.value.map(role => ({ ...role, display_name: label(role), display_scope: roleScopeLabel(role), status_key: role.active ? 'active' : 'inactive', status: t(role.active ? 'rbacActive' : 'rbacInactive') })));
 const roleColumns = computed(() => [
-    { key: 'display_name', label: t('rbacRoleName') }, { key: 'display_scope', label: t('adminScope') },
-    { key: 'status', label: t('uiStatus') }, { key: 'description', label: t('rbacDescription') }, { key: 'actions', label: t('rbacActions') },
+    { key: 'display_name', sortable: true, label: t('rbacRoleName') }, { key: 'display_scope', label: t('adminScope') },
+    { key: 'status', sortable: true, align: 'center', label: t('uiStatus') }, { key: 'description', label: t('rbacDescription') }, { key: 'actions', align: 'center', label: t('rbacActions') },
 ]);
 const assignmentRows = computed(() => assignments.value.map(assignment => ({ ...assignment, user_name: assignment.user.name, role_name: label(assignment.role), status_key: assignment.active ? 'active' : 'inactive', status: t(assignment.active ? 'rbacActive' : 'rbacInactive') })));
 const assignmentColumns = computed(() => [
-    { key: 'user_name', label: t('rbacAccount') }, { key: 'role_name', label: t('rbacRole') },
-    { key: 'scope_key', label: t('adminScope') }, { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') },
+    { key: 'user_name', sortable: true, label: t('rbacAccount') }, { key: 'role_name', sortable: true, label: t('rbacRole') },
+    { key: 'scope_key', label: t('adminScope') }, { key: 'status', sortable: true, align: 'center', label: t('uiStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') },
 ]);
 const businessGroups = ['workspace', 'correspondence', 'controlled', 'document-tools', 'reports', 'administration', 'security'];
 const permissionGroups = computed(() => businessGroups.map(key => ({ key, permissions: permissions.value.filter(permission => permissionGroup(permission) === key) })).filter(group => group.permissions.length));
+const permissionColumns = computed(() => [
+    { key: 'name', label: t('rbacPermissionName'), sortable: true },
+    { key: 'key', label: t('rbacPermissionCode'), type: 'reference', sortable: true },
+    { key: 'state', label: t('uiStatus'), align: 'center', sortable: true },
+]);
+const permissionRows = computed(() => permissions.value.map(permission => ({
+    key: permission.key,
+    name: permissionLabel(permission),
+    state: t(!permission.available ? 'rbacPermissionUnavailable' : roleForm.permission_keys.includes(permission.key) ? 'rbacPermissionSelected' : 'rbacPermissionNotSelected'),
+})));
 const advancedPermissions = computed(() => permissions.value.filter(permission => permissionGroup(permission) === null));
 
 function permissionGroup(permission) {
@@ -194,6 +207,7 @@ function handleError(error) {
     const known = Object.values(fields.value).flat().find(message => typeof message === 'string' && message.startsWith('rbac'));
     errorKey.value = known ?? (error.message.startsWith('rbac') ? error.message : 'rbacRequestFailed');
     if ([401, 403, 419].includes(error.status)) {
+        roleSorting.resetSort(); assignmentSorting.resetSort();
         canManageOrganization.value = false;
         scopeController?.abort();
         loading.value = false; searchLoading.value = false;
@@ -216,17 +230,22 @@ function handleTemplateError(error) {
 
 async function loadRoles(signal = scopeController?.signal) {
     if (!can('roles.view')) { return; }
-    const response = await request(url(props.endpoints.roles, { page: rolePage.value, per_page: 10 }), { signal });
+    const current = roleSorting.trackRequest(signal);
+    const response = await request(url(props.endpoints.roles, { page: rolePage.value, per_page: 10, ...roleSorting.sortParams.value, language: language.value }), { signal });
+    if (!current()) { return; }
     roles.value = response.data; roleTotal.value = response.meta.total;
 }
 
 async function loadAssignments(signal = scopeController?.signal) {
     if (!can('assignments.view')) { return; }
-    const response = await request(url(props.endpoints.assignments, { page: assignmentPage.value, per_page: 10 }), { signal });
+    const current = assignmentSorting.trackRequest(signal);
+    const response = await request(url(props.endpoints.assignments, { page: assignmentPage.value, per_page: 10, ...assignmentSorting.sortParams.value, language: language.value }), { signal });
+    if (!current()) { return; }
     assignments.value = response.data; assignmentTotal.value = response.meta.total;
 }
 
 async function loadScope() {
+    roleSorting.resetSort(); assignmentSorting.resetSort();
     scopeController?.abort();
     scopeController = new AbortController();
     const signal = scopeController.signal;
@@ -389,6 +408,10 @@ function selectWorkspaceScope() {
 }
 watch(() => workspace?.selected.value, selectWorkspaceScope);
 watch(selectedKey, loadScope);
+watch(language, () => {
+    if (roleSorting.sort.value.key) { rolePage.value = 1; changeRolePage(); }
+    if (assignmentSorting.sort.value.key) { assignmentPage.value = 1; changeAssignmentPage(); }
+});
 onMounted(loadContexts);
 onBeforeUnmount(() => { disposed = true; scopeController?.abort(); });
 </script>
@@ -457,7 +480,7 @@ onBeforeUnmount(() => { disposed = true; scopeController?.abort(); });
             <section v-show="section === 'roles'" v-if="can('roles.view')" class="flex flex-col gap-4" aria-labelledby="roles-heading">
                 <div class="flex flex-wrap items-center justify-between gap-3"><h3 id="roles-heading" class="text-lg font-semibold">{{ t('adminRoles') }}</h3><UiButton v-if="can('roles.manage')" :disabled="loading || saving" @click="showRole()">{{ t('rbacCreateRole') }}</UiButton></div>
                 <p v-if="selected" data-roles-scope class="text-sm text-slate-600">{{ t('rbacRolesScope', { scope: scopeLabel(selected) }) }}</p>
-                <DataTable v-model:page="rolePage" :rows="roleRows" :columns="roleColumns" :caption="t('rbacRoles')" :loading="loading" server-side :total="roleTotal" :per-page="10" @change="changeRolePage">
+                <DataTable v-model:page="rolePage" v-model:sort="roleSorting.sort.value" :rows="roleRows" :columns="roleColumns" :caption="t('rbacRoles')" :loading="loading" server-side :total="roleTotal" :per-page="10" @change="changeRolePage">
                     <template #cell-status="{ row }"><StatusBadge :status="row.status_key" :label="row.status" /></template>
                     <template #cell-display_name="{ row }"><span class="font-semibold">{{ row.display_name }}</span></template>
                     <template #cell-description="{ row }"><span class="line-clamp-2 max-w-96 text-slate-700 wrap-anywhere">{{ row.description || '—' }}</span></template>
@@ -517,11 +540,7 @@ onBeforeUnmount(() => { disposed = true; scopeController?.abort(); });
                     <summary class="cursor-pointer text-sm font-semibold">{{ t('rbacPermissionAdvanced') }}</summary>
                     <p v-if="editingRole" class="mt-3 text-sm">{{ t('rbacCode') }} · <span class="font-mono">{{ roleForm.code }}</span></p>
                     <p class="mt-3 text-sm text-slate-600">{{ t('rbacPermissionAdvancedHelp') }}</p>
-                    <div class="mt-3 overflow-x-auto"><table class="w-full text-left text-sm">
-                        <caption class="sr-only">{{ t('rbacPermissionAdvanced') }}</caption>
-                        <thead><tr><th class="p-2">{{ t('rbacPermissionName') }}</th><th class="p-2">{{ t('rbacPermissionCode') }}</th><th class="p-2">{{ t('uiStatus') }}</th></tr></thead>
-                        <tbody><tr v-for="permission in permissions" :key="permission.key" class="border-t border-slate-100"><td class="p-2">{{ permissionLabel(permission) }}</td><td class="p-2 font-mono">{{ permission.key }}</td><td class="p-2">{{ t(!permission.available ? 'rbacPermissionUnavailable' : roleForm.permission_keys.includes(permission.key) ? 'rbacPermissionSelected' : 'rbacPermissionNotSelected') }}</td></tr></tbody>
-                    </table></div>
+                    <DataTable class="mt-3" :columns="permissionColumns" :rows="permissionRows" row-key="key" :caption="t('rbacPermissionAdvanced')" :pagination="false" />
                     <fieldset v-if="advancedPermissions.length" class="mt-4 flex flex-col gap-4" :disabled="securityReadOnly">
                         <legend class="mb-3 text-sm font-semibold">{{ t('rbacPermissionOther') }}</legend>
                         <label v-for="permission in advancedPermissions" :key="permission.key" class="flex items-start gap-3 text-sm">
@@ -537,7 +556,7 @@ onBeforeUnmount(() => { disposed = true; scopeController?.abort(); });
 
             <section v-if="section === 'assignments' && can('assignments.view')" class="flex flex-col gap-4" aria-labelledby="assignments-heading">
                 <div class="flex flex-wrap items-center justify-between gap-3"><h3 id="assignments-heading" class="text-lg font-semibold">{{ t('adminAdvancedAssignments') }}</h3><UiButton v-if="can('assignments.manage') && can('users.view') && can('roles.view')" data-open-assign :disabled="loading || saving" @click="errorKey = ''; assignOpen = true">{{ t('rbacAssignRole') }}</UiButton></div>
-                <DataTable v-model:page="assignmentPage" :rows="assignmentRows" :columns="assignmentColumns" :caption="t('rbacAssignments')" :loading="loading" server-side :total="assignmentTotal" :per-page="10" @change="changeAssignmentPage">
+                <DataTable v-model:page="assignmentPage" v-model:sort="assignmentSorting.sort.value" :rows="assignmentRows" :columns="assignmentColumns" :caption="t('rbacAssignments')" :loading="loading" server-side :total="assignmentTotal" :per-page="10" @change="changeAssignmentPage">
                     <template #cell-status="{ row }"><StatusBadge :status="row.status_key" :label="row.status" /></template>
                     <template #cell-scope_key>{{ scopeLabel(selected) }}</template>
                     <template #cell-actions="{ row }"><IconButton v-if="can('assignments.manage') && row.active && row.revocable" action="delete" :label="t('rbacRevoke')" :disabled="saving" @click="prepareRevoke(row)" /></template>

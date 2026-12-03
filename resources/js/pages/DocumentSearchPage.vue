@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { useTableSort } from '../utilities/tableSort.js';
 import { useWorkspace } from '../utilities/workspace.js';
 import { useLocalization } from '../localization/index.js';
 import { createJsonClient } from '../utilities/jsonClient.js';
@@ -18,7 +19,8 @@ const { t, language } = useLocalization();
 const request = createJsonClient(props.csrfToken);
 const search = ref(''), register = ref(''), exact = ref(false), sort = ref('recent');
 const page = ref(1), total = ref(0), rows = ref([]), loading = ref(false), error = ref('');
-let controller;
+const { sort: tableSort, sortParams, resetSort } = useTableSort();
+let controller, applied;
 const types = ref([]);
 const filters = reactive({ category_id: '', type_id: '', status: '', classification: '', date_from: '', date_to: '', revision: '', revision_state: '', owner: '', physical: '', custodian: '', copy_kind: '', custody_status: '' });
 const applicableTypes = computed(() => types.value.filter(item => (!register.value || item.registers.includes(register.value)) && (!filters.category_id || String(item.category_id) === String(filters.category_id))));
@@ -34,16 +36,27 @@ const label = item => item?.[language.value === 'lo' ? 'name_lo' : 'name_en'] ||
 const unitOptions = computed(() => units.value.map(item => ({ value: item.key, label: label(item.department) || t('siteCorrespondence') })));
 const registerOptions = computed(() => [{ value: '', label: t('searchAllRegisters') }, ...['incoming', 'outgoing', 'controlled'].map(value => ({ value, label: t(value === 'controlled' ? 'controlled-documents' : value) }))]);
 const sortOptions = computed(() => ['recent', 'oldest', 'number', 'date'].map(value => ({ value, label: t(`searchSort-${value}`) })));
-const columns = computed(() => [{ key: 'register', label: t('searchRegister') }, { key: 'number', label: t('searchIdentity') }, { key: 'title', label: t('controlledTitleLabel') }, { key: 'type', label: t('controlledType') }, { key: 'document_date', label: t('searchDate') }, { key: 'status', label: t('uiStatus') }, { key: 'physical', label: t('searchPhysical') }, { key: 'actions', label: t('rbacActions') }]);
-async function load(reset = false) {
+const columns = computed(() => [
+    { key: 'register', label: t('searchRegister'), sortable: true },
+    { key: 'number', label: t('searchIdentity'), type: 'reference', sortable: true },
+    { key: 'title', label: t('controlledTitleLabel'), sortable: true },
+    { key: 'type', label: t('controlledType'), sortable: true },
+    { key: 'document_date', label: t('searchDate'), type: 'date', sortable: true },
+    { key: 'status', label: t('uiStatus'), align: 'center', sortable: true },
+    { key: 'physical', label: t('searchPhysical') },
+    { key: 'actions', label: t('rbacActions'), align: 'center' },
+]);
+async function load(reset = false, useApplied = false) {
     controller?.abort(); controller = new AbortController(); const signal = controller.signal;
     rows.value = []; total.value = 0; error.value = ''; loading.value = false;
     if (reset) { page.value = 1; }
     if (!selected.value) { return; }
     loading.value = true;
     const scope = selected.value;
-    const params = new URLSearchParams(Object.entries({ company_id: scope.company_id, site_id: scope.site_id, department_id: scope.department_id, search: search.value, register: register.value, exact: exact.value ? 1 : 0, sort: sort.value, page: page.value, ...filters }).filter(([, value]) => value != null && value !== ''));
-    try { const result = await request(`${props.endpoint}?${params}`, { signal }); if (!signal.aborted) { rows.value = result.data; total.value = result.meta.total; } }
+    if (!useApplied && applied && applied.sort !== sort.value) { resetSort(); }
+    const query = useApplied && applied ? applied : { company_id: scope.company_id, site_id: scope.site_id, department_id: scope.department_id, search: search.value, register: register.value, exact: exact.value ? 1 : 0, sort: sort.value, ...filters };
+    const params = new URLSearchParams(Object.entries({ ...query, page: page.value, ...sortParams.value, language: language.value }).filter(([, value]) => value != null && value !== ''));
+    try { const result = await request(`${props.endpoint}?${params}`, { signal }); if (!signal.aborted) { applied = query; rows.value = result.data; total.value = result.meta.total; } }
     catch (failure) { if (!signal.aborted) { error.value = failure.status === 422 ? 'searchValidation' : 'rbacRequestFailed'; if ([401, 403, 419].includes(failure.status)) { workspace.revoke(); error.value = 'rbacForbidden'; } } }
     finally { if (!signal.aborted) { loading.value = false; } }
 }
@@ -52,12 +65,14 @@ watch(() => filters.category_id, () => { filters.type_id = ''; });
 watch(() => selected.value?.key, async (key, previous, onCleanup) => {
     const lookupController = new AbortController(); const signal = lookupController.signal;
     onCleanup(() => lookupController.abort());
+    resetSort(); applied = null; sort.value = 'recent';
     types.value = []; Object.keys(filters).forEach(key => { filters[key] = ''; });
     await load(true);
     if (!selected.value || signal.aborted) { return; }
     const scope = selected.value;
     try { const result = await request(`${props.endpoint}/lookups?${new URLSearchParams(Object.entries({ company_id: scope.company_id, site_id: scope.site_id, department_id: scope.department_id }).filter(([, value]) => value != null))}`, { signal }); if (!signal.aborted) { types.value = result.data; } } catch (failure) { if (!signal.aborted) { error.value = 'rbacRequestFailed'; if ([401, 403, 419].includes(failure.status)) { rows.value = []; total.value = 0; types.value = []; workspace.revoke(); } } }
 }, { immediate: true });
+watch(language, () => { if (tableSort.value.key) { load(true, true); } });
 onBeforeUnmount(() => controller?.abort());
 </script>
 
@@ -98,7 +113,7 @@ onBeforeUnmount(() => controller?.abort());
                     <UiButton type="submit" :disabled="loading" class="self-end">{{ t('incomingApplyFilters') }}</UiButton>
                 </form>
             </details>
-            <DataTable v-model:page="page" :rows="rows" :columns="columns" row-key="key" :caption="t('document-search')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load()">
+            <DataTable v-model:page="page" v-model:sort="tableSort" :rows="rows" :columns="columns" row-key="key" :caption="t('document-search')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load(false, true)">
                 <template #cell-register="{ row }">{{ t(row.register === 'controlled' ? 'controlled-documents' : row.register) }}</template>
                 <template #cell-number="{ row }"><a :href="row.detail_url" class="font-semibold text-teal-800 hover:underline focus-visible:outline-2">{{ row.number || '—' }}</a><span v-if="row.register === 'controlled' && row.internal_number" class="block text-xs text-slate-600">{{ t('controlledNumber') }}: {{ row.internal_number }}</span><span v-if="row.official_number" class="block text-xs text-slate-600">{{ t('outgoingOfficialNumber') }}: {{ row.official_number }}</span><span v-if="row.external_reference" class="block text-xs text-slate-600">{{ t('incoming-external_reference') }}: {{ row.external_reference }}</span></template>
                 <template #cell-title="{ row }">{{ language === 'lo' ? row.title_lo || row.title_en : row.title_en }}<span v-if="row.register === 'controlled'" class="block text-xs text-slate-600">{{ t('controlledAuthoritative') }}: {{ row.authoritative_revision == null ? t('controlledNoAuthority') : `R${String(row.authoritative_revision).padStart(2, '0')}` }}<span v-if="row.draft_revision != null" class="block">{{ t('controlledStatus-draft') }}: {{ `R${String(row.draft_revision).padStart(2, '0')}` }}</span></span></template>

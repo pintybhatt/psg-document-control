@@ -2,6 +2,7 @@
 import DocumentApprovalPanel from './DocumentApprovalPanel.vue';
 import CorrespondenceCorrection from './CorrespondenceCorrection.vue';
 import DocumentStorage from './DocumentStorage.vue';
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
 import StatusBadge from './ui/StatusBadge.vue';
@@ -130,13 +131,14 @@ const departmentContext = computed({
 });
 const classificationOptions = computed(() => ['normal', 'confidential', 'highly_confidential'].map(value => ({ value, label: t(`confidentiality-${value}`) })));
 const priorityOptions = computed(() => ['normal', 'urgent'].map(value => ({ value, label: t(`outgoingPriority-${value}`) })));
+const { sort, sortParams, resetSort, trackRequest } = useTableSort();
 const columns = computed(() => [
-    { key: 'numbers', label: t('outgoingOfficialNumber'), type: 'reference' },
-    { key: 'subject', label: t('outgoing-subject') },
-    { key: 'department', label: t('outgoingIssuingDepartment') },
-    { key: 'recipient', label: t('outgoingRecipient') },
-    { key: 'document_date', label: t('outgoing-document_date'), type: 'date', align: 'center' },
-    { key: 'status_label', label: t('uiStatus'), align: 'center' },
+    { key: 'numbers', sortable: true, label: t('outgoingOfficialNumber'), type: 'reference' },
+    { key: 'subject', sortable: true, label: t('outgoing-subject') },
+    { key: 'department', sortable: true, label: t('outgoingIssuingDepartment') },
+    { key: 'recipient', sortable: true, label: t('outgoingRecipient') },
+    { key: 'document_date', sortable: true, label: t('outgoing-document_date'), type: 'date', align: 'center' },
+    { key: 'status_label', sortable: true, label: t('uiStatus'), align: 'center' },
     { key: 'actions', label: t('rbacActions'), align: 'center' },
 ]);
 const displayRows = computed(() => rows.value.map(item => {
@@ -186,12 +188,12 @@ function appliedFilterParams() {
     return rest;
 }
 function listUrl() {
-    return `${props.endpoint}?${new URLSearchParams(Object.entries({ ...listingScopeData(), page: page.value, ...appliedFilterParams() }).filter(([, value]) => value != null && value !== ''))}`;
+    return `${props.endpoint}?${new URLSearchParams(Object.entries({ ...listingScopeData(), language: language.value, page: page.value, ...appliedFilterParams(), ...sortParams.value }).filter(([, value]) => value != null && value !== ''))}`;
 }
 function url(path = '', target = activeScope.value) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(target) }).filter(([, value]) => value != null && value !== ''))}`; }
 function reportUrl(format, path = '/export') {
     const data = path === '/export'
-        ? { ...listingScopeData(), language: language.value, ...appliedFilterParams(), format }
+        ? { ...listingScopeData(), language: language.value, ...appliedFilterParams(), ...sortParams.value, format }
         : { ...scopeData(), language: language.value, format };
     return `${props.endpoint}${path}?${new URLSearchParams(Object.entries(data).filter(([, value]) => value != null && value !== ''))}`;
 }
@@ -203,14 +205,15 @@ function fail(failure) {
     if (!/^(outgoing|rbac|numbering|approval)/.test(error.value)) { error.value = 'rbacRequestFailed'; }
     if ([401, 403, 404, 419].includes(failure.status)) {
         rows.value = []; detail.value = null; detailScope.value = null; audits.value = []; handling.value = null; editing.value = false; confirmation.value = false; types.value = []; total.value = 0;
-        if (failure.status !== 404) { controller?.abort(); emit('unauthorized', failure); }
+        if (failure.status !== 404) { resetSort(); page.value = 1; controller?.abort(); emit('unauthorized', failure); }
     }
 }
 async function load(signal = controller?.signal) {
+    const current = trackRequest(signal);
     loading.value = true; if (error.value === listError.value) { error.value = ''; } listError.value = '';
-    try { const result = await request(listUrl(), { signal }); if (!signal?.aborted) { rows.value = result.data; total.value = result.meta.total; } }
-    catch (failure) { if (!signal?.aborted) { fail(failure); listError.value = error.value; rows.value = []; total.value = 0; } }
-    finally { if (!signal?.aborted) { loading.value = false; } }
+    try { const result = await request(listUrl(), { signal }); if (current()) { rows.value = result.data; total.value = result.meta.total; } }
+    catch (failure) { if (current()) { fail(failure); listError.value = error.value; rows.value = []; total.value = 0; } }
+    finally { if (current()) { loading.value = false; } }
 }
 async function loadLookups(target = props.scope, signal = controller?.signal) {
     const result = await request(url('/lookups', target), { signal });
@@ -227,6 +230,7 @@ async function applyFilters() {
     await load();
 }
 async function resetFilters() {
+    resetSort();
     departmentFilter.value = 'all';
     Object.assign(filters, { search: '', filter_status: '', type_id: '' });
     Object.assign(appliedFilters, { departmentFilter: 'all', search: '', filter_status: '', type_id: '' });
@@ -257,6 +261,7 @@ async function reset() {
         if (departmentFilter.value !== 'all' && !authorizedDepartmentOptions.value.some(item => item.value === departmentFilter.value)) {
             departmentFilter.value = 'all';
             appliedFilters.departmentFilter = 'all';
+            resetSort();
             page.value = 1;
         }
         if (!detail.value && !editing.value) {
@@ -265,6 +270,7 @@ async function reset() {
         return;
     }
     lastSiteIdentity = siteIdentity.value;
+    resetSort();
     lastLookupKey = '';
     departmentFilter.value = 'all';
     Object.assign(filters, { search: '', filter_status: '', type_id: '' });
@@ -358,6 +364,12 @@ async function register() {
     finally { if (!signal.aborted) { saving.value = false; } }
 }
 async function operationSaved(record) { await show(record); await load(); }
+watch(language, () => {
+    if (sort.value.key && !detail.value && !editing.value) {
+        page.value = 1;
+        load();
+    }
+});
 watch(() => [siteIdentity.value, props.scope.key], reset, { immediate: true });
 watch(() => detail.value?.id, () => { namespaceId.value = ''; });
 onBeforeUnmount(() => controller?.abort());
@@ -391,11 +403,11 @@ onBeforeUnmount(() => controller?.abort());
         <div v-if="!editing && !detail" class="flex flex-wrap items-center justify-end gap-3 print:hidden">
             <ExportActions :excel-href="reportUrl('xlsx')" :disabled="loading || saving" @preview="preview()" />
         </div>
-        <DataTable v-if="!editing && !detail" v-model:page="page" :error="listError" :rows="displayRows" :columns="columns" :caption="t('outgoingTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="load()">
+        <DataTable v-if="!editing && !detail" v-model:page="page" v-model:sort="sort" :error="listError" :rows="displayRows" :columns="columns" :caption="t('outgoingTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="load()">
             <template #cell-numbers="{ row }"><button type="button" :title="row.official_number || row.internal_number || t('controlledUnnumbered')" class="text-left font-mono font-semibold text-teal-800 hover:underline disabled:opacity-50" :disabled="saving || loading" @click="show(row)">{{ row.official_number || row.internal_number || t('controlledUnnumbered') }}</button><span v-if="row.official_number && row.internal_number" class="block font-mono text-xs text-slate-500">{{ row.internal_number }}</span></template>
-            <template #cell-subject="{ row }"><button type="button" :title="row.subject" class="line-clamp-2 max-w-md text-left font-semibold wrap-anywhere text-teal-800 hover:underline disabled:opacity-50" :disabled="saving || loading" @click="show(row)">{{ row.subject }}</button></template>
-            <template #cell-department="{ row }"><span class="whitespace-nowrap">{{ row.department_label }}</span></template>
-            <template #cell-recipient="{ row }"><span class="line-clamp-2 max-w-xs wrap-anywhere" :title="row.recipient_title">{{ row.recipient_summary }}</span></template>
+            <template #cell-subject="{ row }"><button type="button" :title="row.subject" class="max-w-md text-left font-semibold wrap-anywhere text-teal-800 hover:underline disabled:opacity-50" :disabled="saving || loading" @click="show(row)">{{ row.subject }}</button></template>
+            <template #cell-department="{ row }"><span class="wrap-anywhere">{{ row.department_label }}</span></template>
+            <template #cell-recipient="{ row }"><span class="max-w-xs wrap-anywhere" :title="row.recipient_title">{{ row.recipient_summary }}</span></template>
             <template #cell-status_label="{ row }"><StatusBadge :status="row.operations?.status ?? row.status" :label="row.status_label" /></template>
             <template #cell-actions="{ row }"><UiButton variant="secondary" :disabled="saving || loading" @click="show(row)">{{ t('rbacDetails') }}</UiButton></template>
         </DataTable>

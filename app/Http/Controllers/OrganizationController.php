@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Authorization\ManageOrganization;
 use App\Http\Requests\OrganizationRequest;
 use App\Http\Resources\OrganizationResource;
+use App\Http\TableSort;
 use App\Models\Site;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -23,7 +24,15 @@ class OrganizationController extends Controller
             $query->where('site_id', $request->integer('site_id'));
         }
 
-        return OrganizationResource::collection($query->orderBy('code')->orderBy('id')->paginate($request->integer('per_page', 10)));
+        if (! TableSort::apply($query, $request, [
+            'label' => TableSort::localizedText('name_en', 'name_lo', $request->input('language') === 'lo'),
+            'code' => "NULLIF(code, '')",
+            'status' => 'active',
+        ])) {
+            $query->orderBy('code');
+        }
+
+        return OrganizationResource::collection($query->orderBy('id')->paginate($request->integer('per_page', 10)));
     }
 
     public function store(OrganizationRequest $request, ManageOrganization $organization): OrganizationResource

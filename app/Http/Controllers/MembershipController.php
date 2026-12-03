@@ -7,6 +7,7 @@ use App\Authorization\ManageMemberships;
 use App\Authorization\MembershipAccess;
 use App\Http\Requests\MembershipRequest;
 use App\Http\Resources\MembershipResource;
+use App\Http\TableSort;
 use App\Models\Company;
 use App\Models\Department;
 use App\Models\Site;
@@ -22,8 +23,17 @@ class MembershipController extends Controller
     public function index(MembershipRequest $request, MembershipAccess $memberships): AnonymousResourceCollection
     {
         $scope = $request->scopeContext();
-        $resources = MembershipResource::collection($memberships->visible($scope)->with(['user', 'company', 'site', 'department'])
-            ->orderByDesc('id')->paginate($request->integer('per_page', 10)));
+        $query = $memberships->visible($scope)->with(['user', 'company', 'site', 'department']);
+        $lao = $request->input('language') === 'lo';
+        $name = TableSort::localizedText('unit.name_en', 'unit.name_lo', $lao);
+        TableSort::apply($query, $request, [
+            'account' => '(SELECT name FROM users WHERE users.id = organization_memberships.user_id)',
+            'company_name' => "(SELECT {$name} FROM companies unit WHERE unit.id = organization_memberships.company_id)",
+            'site_name' => "(SELECT {$name} FROM sites unit WHERE unit.id = organization_memberships.site_id)",
+            'department_name' => "(SELECT {$name} FROM departments unit WHERE unit.id = organization_memberships.department_id)",
+            'scope_name' => "CASE membership_type WHEN 'company' THEN 0 WHEN 'site' THEN 1 WHEN 'department' THEN 2 END",
+        ]);
+        $resources = MembershipResource::collection($query->orderByDesc('id')->paginate($request->integer('per_page', 10)));
         $resources->collection->each(fn (MembershipResource $resource): MembershipResource => $resource->forScope($scope));
 
         return $resources;

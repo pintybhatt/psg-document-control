@@ -206,7 +206,7 @@ describe('combined user onboarding', () => {
         await field(wrapper, 'ບໍລິສັດ').setValue(1); await flushPromises();
         await field(wrapper, 'ຂອບເຂດການເຂົ້າເຖິງ').setValue(2); await flushPromises();
         await field(wrapper, 'ບົດບາດ').setValue(10);
-        expect(wrapper.get('[role="status"]').text()).toContain('ຂາດສິດໃຊ້ພື້ນທີ່ເອກະສານ');
+        expect(wrapper.get('[role="dialog"] [role="status"]').text()).toContain('ຂາດສິດໃຊ້ພື້ນທີ່ເອກະສານ');
         await wrapper.findAll('form')[1].trigger('submit'); await flushPromises();
         expect(wrapper.get('[role="alert"]').text()).toContain('ຂາດສິດໃຊ້ພື້ນທີ່ເອກະສານ');
         expect(wrapper.get('[role="dialog"]').exists()).toBe(true);

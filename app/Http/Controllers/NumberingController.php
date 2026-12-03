@@ -8,6 +8,7 @@ use App\Authorization\NumberingResetPolicy;
 use App\Authorization\XpplNumbering;
 use App\Http\Requests\NumberingRequest;
 use App\Http\Resources\NumberingSeriesResource;
+use App\Http\TableSort;
 use App\Models\AuthorizationScope;
 use App\Models\Company;
 use App\Models\Department;
@@ -62,8 +63,14 @@ class NumberingController extends Controller
 
     public function index(NumberingRequest $request): AnonymousResourceCollection
     {
-        return NumberingSeriesResource::collection(NumberingSeries::query()->where('scope_id', $request->scopeContext()->id)
-            ->with(['scope', 'register', 'currentConfiguration'])->orderBy('id')->paginate($request->integer('per_page', 10)));
+        $query = NumberingSeries::query()->where('scope_id', $request->scopeContext()->id)->with(['scope', 'register', 'currentConfiguration']);
+        TableSort::apply($query, $request, [
+            'register_label' => '(SELECT register_key FROM register_configurations WHERE register_configurations.id = numbering_series.register_id)',
+            'purpose_label' => 'purpose',
+            'policy_label' => 'reset_policy',
+        ]);
+
+        return NumberingSeriesResource::collection($query->orderBy('id')->paginate($request->integer('per_page', 10)));
     }
 
     public function registers(NumberingRequest $request): JsonResponse

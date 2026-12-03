@@ -21,7 +21,7 @@ const loading = ref(false);
 const error = ref('');
 let controller;
 const columns = computed(() => [
-    { key: 'timestamp', label: t('adminTimestamp') }, { key: 'actor', label: t('adminActor') },
+    { key: 'timestamp', align: 'center', label: t('adminTimestamp') }, { key: 'actor', label: t('adminActor') },
     { key: 'action', label: t('adminAction') }, { key: 'subject', label: t('adminSubject') }, { key: 'changes', label: t('adminChanges') },
 ]);
 const displayRows = computed(() => rows.value.map(row => ({ ...row, actor: row.actor ?? t('adminSystem'), timestamp: formatDateTime(row.timestamp), action: (language.value === 'lo' ? row.event_lo : row.event_en) || t(`adminAction-${row.action}`), subject: `${t(`adminSubject-${row.subject_type}`)} #${row.subject_id}` })));

@@ -64,6 +64,19 @@ class UserManagementTest extends TestCase
         $this->assertArrayNotHasKey('password', $audit->after);
     }
 
+    public function test_account_sorting_uses_the_filtered_dataset_before_pagination(): void
+    {
+        $this->administrator();
+        $first = User::factory()->create(['name' => 'Synthetic Zulu']);
+        $last = User::factory()->create(['name' => 'Synthetic Alpha']);
+
+        $url = '/api/v1/user-management?q=Synthetic&sort_by=name&sort_direction=';
+        $this->getJson($url.'asc')->assertOk()->assertJsonPath('total', 2)->assertJsonPath('data.0.id', $last->id);
+        $this->getJson($url.'desc')->assertOk()->assertJsonPath('data.0.id', $first->id);
+        $this->getJson('/api/v1/user-management?sort_by=password&sort_direction=asc')
+            ->assertUnprocessable()->assertJsonValidationErrors('sort_by');
+    }
+
     public function test_update_deactivates_account_and_invalidates_its_sessions(): void
     {
         $admin = $this->administrator();

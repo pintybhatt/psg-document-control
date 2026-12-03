@@ -25,7 +25,7 @@ const label = role => role[language.value === 'lo' ? 'name_lo' : 'name_en'];
 const registerLabel = key => t(key === 'controlled' ? 'controlled-documents' : key);
 const roleOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...roles.value.map(role => ({ value: role.id, label: `${label(role)} (${role.code})` }))]);
 const countOptions = computed(() => [0, 1, 2, 3].map(value => ({ value: String(value), label: String(value) })));
-const columns = computed(() => [{ key: 'version', label: t('workflowVersion') }, { key: 'state', label: t('uiStatus') }, { key: 'approvers', label: t('workflowLevels') }, { key: 'created_by', label: t('controlledActor') }, { key: 'timestamp', label: t('reportTimestamp') }, { key: 'change_reason', label: t('controlledReason') }]);
+const columns = computed(() => [{ key: 'version', align: 'center', label: t('workflowVersion') }, { key: 'state', label: t('uiStatus') }, { key: 'approvers', label: t('workflowLevels') }, { key: 'created_by', label: t('controlledActor') }, { key: 'timestamp', align: 'center', label: t('reportTimestamp') }, { key: 'change_reason', label: t('controlledReason') }]);
 const historyRows = computed(() => history.value.map(row => ({ ...row, state: t(row.enabled ? 'workflowEnabled' : 'workflowDisabled'), approvers: row.levels.map(item => `${item.level}: ${label(item.role)} (${item.role.code})`).join(' → '), timestamp: formatDateTime(row.created_at) })));
 let controller;
 function scopeData() { return { scope_type: props.scope.scope_type, company_id: props.scope.company_id, site_id: props.scope.site_id }; }

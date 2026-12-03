@@ -1,7 +1,11 @@
 <script setup>
 import { computed, watch } from 'vue';
+import { Icon } from '@iconify/vue';
+import sortIcon from '@iconify-icons/flowbite/chevron-sort-outline';
+import ascendingIcon from '@iconify-icons/flowbite/chevron-up-outline';
+import descendingIcon from '@iconify-icons/flowbite/chevron-down-outline';
 import { useLocalization } from '../../localization/index.js';
-import { formatDate } from '../../utilities/dates.js';
+import { formatDate, formatDateTime } from '../../utilities/dates.js';
 import UiButton from './UiButton.vue';
 
 const props = defineProps({
@@ -25,6 +29,8 @@ const rowCount = computed(() => props.serverSide ? Math.max(0, props.total ?? pr
 const pageCount = computed(() => Math.max(1, Math.ceil(rowCount.value / pageSize.value)));
 const currentPage = computed(() => Math.min(pageCount.value, Math.max(1, Math.floor(page.value) || 1)));
 const collator = computed(() => new Intl.Collator(language.value, { numeric: true, sensitivity: 'base' }));
+const textCollator = computed(() => new Intl.Collator(language.value, { sensitivity: 'base' }));
+const numberFormatter = computed(() => new Intl.NumberFormat(language.value, { maximumFractionDigits: 20 }));
 const sortedRows = computed(() => {
     const column = props.columns.find(column => column.key === sort.value.key && column.sortable);
 
@@ -33,8 +39,8 @@ const sortedRows = computed(() => {
     }
 
     return [...props.rows].sort((first, second) => {
-        const a = first[column.key];
-        const b = second[column.key];
+        const a = sortValue(column, first);
+        const b = sortValue(column, second);
 
         if (a === null || a === undefined || a === '') {
             return b === null || b === undefined || b === '' ? 0 : 1;
@@ -43,12 +49,13 @@ const sortedRows = computed(() => {
             return -1;
         }
 
-        const comparison = typeof a === 'number' && typeof b === 'number' ? a - b : collator.value.compare(String(a), String(b));
+        const comparator = column.type === 'reference' ? collator.value : textCollator.value;
+        const comparison = typeof a === 'number' && typeof b === 'number' ? a - b : comparator.compare(String(a), String(b));
 
         return sort.value.direction === 'desc' ? -comparison : comparison;
     });
 });
-const visibleRows = computed(() => props.serverSide ? sortedRows.value : sortedRows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
+const visibleRows = computed(() => props.serverSide || !props.pagination ? sortedRows.value : sortedRows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
 
 function notifyChange(requestedPage = currentPage.value, requestedSort = sort.value) {
     emit('change', { page: requestedPage, perPage: pageSize.value, sort: { ...requestedSort } });
@@ -79,13 +86,34 @@ watch([pageCount, () => props.loading, pageSize], () => {
     }
 });
 
+function sortValue(column, row) {
+    const value = column.sortValue ? column.sortValue(row) : row[column.key];
+    if (value == null || value === '') { return null; }
+    if (column.type === 'number' || column.type === 'datetime') {
+        const number = column.type === 'number' ? Number(value) : Date.parse(value);
+        return Number.isFinite(number) ? number : null;
+    }
+    return value;
+}
+
+function formattedValue(column, value) {
+    if (column.type === 'date') { return formatDate(value); }
+    if (column.type === 'datetime') { return formatDateTime(value); }
+    if (column.type === 'number' && typeof value === 'number') { return numberFormatter.value.format(value); }
+    return value ?? '—';
+}
+
+function alignment(column) {
+    return column.align ?? ({ date: 'center', datetime: 'center', number: 'right' })[column.type] ?? 'left';
+}
+
 function columnClasses(column) {
     return {
         'min-w-40 font-mono whitespace-nowrap': column.type === 'reference',
-        'min-w-32 whitespace-nowrap tabular-nums': column.type === 'date',
-        'min-w-28': !['reference', 'date'].includes(column.type),
-        'text-center': column.align === 'center',
-        'text-right tabular-nums': column.align === 'right',
+        'min-w-32 whitespace-nowrap tabular-nums': ['date', 'datetime'].includes(column.type),
+        'min-w-28': !['reference', 'date', 'datetime'].includes(column.type),
+        'text-center': alignment(column) === 'center',
+        'text-right tabular-nums': alignment(column) === 'right',
     };
 }
 </script>
@@ -94,12 +122,14 @@ function columnClasses(column) {
     <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white">
         <div role="region" :aria-label="caption" tabindex="0" class="overflow-x-auto">
             <table class="w-full text-left text-sm" :aria-busy="loading">
-                <caption class="sr-only">{{ caption }}. {{ t('uiTableHelp') }}</caption>
+                <caption class="sr-only">{{ caption }}. {{ t(columns.some(column => column.sortable) ? 'uiTableHelp' : 'uiTableScrollHelp') }}</caption>
                 <thead class="border-b border-slate-200 bg-slate-100 text-xs text-slate-600">
                     <tr>
                         <th v-for="column in columns" :key="column.key" scope="col" :aria-sort="sort.key === column.key && column.sortable ? (sort.direction === 'desc' ? 'descending' : 'ascending') : undefined" :style="{ width: column.width }" class="px-4 py-3 font-semibold" :class="columnClasses(column)">
-                            <button v-if="column.sortable" type="button" :disabled="loading" :aria-label="t(sort.key === column.key && sort.direction === 'asc' ? 'uiSortDescending' : 'uiSortAscending', { column: column.label })" :title="t(sort.key === column.key && sort.direction === 'asc' ? 'uiSortDescending' : 'uiSortAscending', { column: column.label })" class="flex min-h-8 w-full items-center gap-2 rounded disabled:opacity-50" :class="column.align === 'center' ? 'justify-center text-center' : column.align === 'right' ? 'justify-end text-right' : 'text-left'" @click="sortBy(column)">
-                                {{ column.label }} <span aria-hidden="true">{{ sort.key === column.key ? (sort.direction === 'desc' ? '↓' : '↑') : '↕' }}</span>
+                            <button v-if="column.sortable" type="button" :disabled="loading" :aria-label="t(sort.key === column.key && sort.direction === 'asc' ? 'uiSortDescending' : 'uiSortAscending', { column: column.label })" :title="t(sort.key === column.key && sort.direction === 'asc' ? 'uiSortDescending' : 'uiSortAscending', { column: column.label })" class="flex w-full items-center gap-1 rounded focus-visible:outline-2 focus-visible:outline-teal-700 disabled:opacity-50" :class="alignment(column) === 'center' ? 'justify-center text-center' : alignment(column) === 'right' ? 'justify-end text-right' : 'text-left'" @click="sortBy(column)">
+                                <span v-if="alignment(column) === 'center'" aria-hidden="true" class="w-4 shrink-0"></span>
+                                <span class="min-w-0 whitespace-normal">{{ column.label }}</span>
+                                <Icon :icon="sort.key === column.key ? (sort.direction === 'desc' ? descendingIcon : ascendingIcon) : sortIcon" aria-hidden="true" class="size-4 shrink-0" :class="[sort.key === column.key ? 'text-teal-800' : 'text-slate-400', alignment(column) === 'right' && 'order-first']" />
                             </button>
                             <span v-else>{{ column.label }}</span>
                         </th>
@@ -111,7 +141,7 @@ function columnClasses(column) {
                     </tr>
                     <tr v-for="row in loading || error ? [] : visibleRows" :key="row[rowKey]" class="hover:bg-slate-50">
                         <td v-for="column in columns" :key="column.key" class="px-4 py-3 leading-6" :class="columnClasses(column)">
-                            <slot :name="`cell-${column.key}`" :row="row" :value="row[column.key]">{{ column.type === 'date' ? formatDate(row[column.key]) : (row[column.key] ?? '—') }}</slot>
+                            <slot :name="`cell-${column.key}`" :row="row" :value="row[column.key]">{{ formattedValue(column, row[column.key]) }}</slot>
                         </td>
                     </tr>
                 </tbody>

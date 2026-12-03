@@ -11,6 +11,7 @@ use App\Authorization\XpplNumbering;
 use App\CorrespondenceReport;
 use App\Http\Requests\OutgoingCorrespondenceRequest;
 use App\Http\Resources\OutgoingCorrespondenceResource;
+use App\Http\TableSort;
 use App\Models\DocumentType;
 use App\Models\OutgoingCorrespondence;
 use App\Models\RegisterConfiguration;
@@ -50,7 +51,7 @@ class OutgoingCorrespondenceController extends Controller
             $request->filled('department_id') ? $request->integer('department_id') : null,
             $request->boolean('all_departments')
         );
-        $query = $outgoing->listingQuery($request->user(), $contexts)->orderByDesc('outgoing_correspondences.id');
+        $query = $outgoing->listingQuery($request->user(), $contexts);
         if ($request->filled('search')) {
             $term = '%'.$request->input('search').'%';
             $query->where(fn (Builder $query): Builder => $query->where('outgoing_correspondences.subject', 'like', $term)->orWhere('outgoing_correspondences.internal_number', 'like', $term)->orWhere('outgoing_correspondences.official_number', 'like', $term)->orWhereHas('recipients', fn (Builder $query): Builder => $query->where('organization', 'like', $term)));
@@ -69,7 +70,17 @@ class OutgoingCorrespondenceController extends Controller
             }
         }
 
-        return $query;
+        $status = "CASE WHEN outgoing_correspondences.status = 'draft' THEN 'draft' ELSE COALESCE((SELECT status FROM outgoing_operations WHERE correspondence_id = outgoing_correspondences.id), 'registered') END";
+        TableSort::apply($query, $request, [
+            'numbers' => TableSort::identifier("COALESCE(NULLIF(outgoing_correspondences.official_number, ''), NULLIF(outgoing_correspondences.internal_number, ''))", $query->getQuery()->getConnection()->getDriverName()),
+            'subject' => "NULLIF(outgoing_correspondences.subject, '')",
+            'department' => TableSort::departmentName('outgoing_correspondences', $request->input('language') === 'lo'),
+            'recipient' => "(SELECT organization FROM outgoing_recipients WHERE correspondence_id = outgoing_correspondences.id AND NULLIF(organization, '') IS NOT NULL ORDER BY CASE WHEN kind = 'primary' THEN 0 ELSE 1 END, id LIMIT 1)",
+            'document_date' => 'outgoing_correspondences.document_date',
+            'status_label' => TableSort::documentStatus('('.$status.')'),
+        ], 'outgoingValidation');
+
+        return $query->orderByDesc('outgoing_correspondences.id');
     }
 
     public function lookups(OutgoingCorrespondenceRequest $request): JsonResponse

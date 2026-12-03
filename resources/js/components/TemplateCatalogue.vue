@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { createJsonClient } from '../utilities/jsonClient.js';
 import { formatDateTime } from '../utilities/dates.js';
@@ -24,28 +25,31 @@ const canView = computed(() => props.scope.scope_type === 'site' && props.scope.
 const canManage = computed(() => canView.value && props.scope.permissions.includes('templates.manage'));
 const canPublish = computed(() => canManage.value && props.scope.permissions.includes('templates.publish'));
 const confirmAction = ref('retire');
-const columns = computed(() => [{ key: 'name', label: t('masterName') }, { key: 'purpose', label: t('templatePurpose') }, { key: 'state', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') }]);
+const { sort, sortParams, resetSort, trackRequest } = useTableSort();
+const columns = computed(() => [{ key: 'name', sortable: true, label: t('masterName') }, { key: 'purpose', sortable: true, label: t('templatePurpose') }, { key: 'state', sortable: true, align: 'center', label: t('uiStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') }]);
 const displayRows = computed(() => rows.value.map(row => ({ ...row, name: row[language.value === 'lo' ? 'name_lo' : 'name_en'], state: t(`templateStatus-${row.status}`) })));
 const sourceOptions = computed(() => [{ value: '', label: t('templateNoSource') }, ...sources.value.map(row => ({ value: row.id, label: `${row.document_code} · ${row.revision} · ${row.original_name} · v${row.version}` }))]);
 let controller;
 function scopeData() { return { scope_type: props.scope.scope_type, company_id: props.scope.company_id, site_id: props.scope.site_id }; }
-function url(path = '', extra = {}) { return `${props.endpoint}${path}?${new URLSearchParams({ ...scopeData(), page: page.value, ...extra })}`; }
+function url(path = '', extra = {}) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(), page: page.value, ...extra }).filter(([, value]) => value != null))}`; }
 function fail(failure) {
     if (failure.name === 'AbortError') { return; }
     error.value = Object.values(failure.fields ?? {}).flat().find(value => /^(template|storage)/.test(value)) ?? 'templateRequestFailed';
     if ([401, 403, 404, 419].includes(failure.status)) {
         rows.value = []; sources.value = []; history.value = []; selected.value = null; total.value = 0; editing.value = false; confirming.value = false;
-        if (failure.status !== 404) { controller?.abort(); emit('unauthorized', failure); }
+        if (failure.status !== 404) { resetSort(); controller?.abort(); emit('unauthorized', failure); }
     }
 }
 async function load() {
     const signal = controller.signal;
+    const current = trackRequest(signal);
     busy.value = true;
-    try { const result = await request(url(), { signal }); if (!signal.aborted) { rows.value = result.data; total.value = result.meta.total; } }
-    catch (failure) { if (!signal.aborted) { fail(failure); } }
-    finally { if (!signal.aborted) { busy.value = false; } }
+    try { const result = await request(url('', { ...sortParams.value, language: language.value }), { signal }); if (current()) { rows.value = result.data; total.value = result.meta.total; } }
+    catch (failure) { if (current()) { fail(failure); } }
+    finally { if (current()) { busy.value = false; } }
 }
 async function reset() {
+    resetSort();
     controller?.abort(); controller = new AbortController();
     rows.value = []; sources.value = []; history.value = []; selected.value = null; page.value = 1; total.value = 0; editing.value = false; confirming.value = false; error.value = ''; reason.value = ''; search.value = '';
     Object.keys(form).forEach(key => { form[key] = ''; });
@@ -78,6 +82,7 @@ async function save(action = 'create') {
     } catch (failure) { if (!signal.aborted) { confirming.value = false; fail(failure); } }
     finally { if (!signal.aborted) { busy.value = false; } }
 }
+watch(language, () => { if (sort.value.key && canView.value) { page.value = 1; load(); } });
 watch(() => [props.scope.scope_key, canView.value], reset, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
 </script>
@@ -87,7 +92,7 @@ onBeforeUnmount(() => controller?.abort());
         <div class="flex flex-wrap items-center justify-between gap-3"><h3 id="template-title" class="font-semibold">{{ t('templateTitle') }}</h3><UiButton v-if="canManage" :disabled="busy" @click="create">{{ t('templateCreate') }}</UiButton></div>
         <p class="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">{{ t('templateInactiveNotice') }}</p>
         <p v-if="error && !editing" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ t(error) }}</p>
-        <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('templateTitle')" server-side :total="total" :per-page="10" :loading="busy" @change="load"><template #cell-actions="{ row }"><IconButton action="view" :label="t('rbacDetails')" :disabled="busy" @click="details(row)" /></template></DataTable>
+        <DataTable v-model:page="page" v-model:sort="sort" :rows="displayRows" :columns="columns" :caption="t('templateTitle')" server-side :total="total" :per-page="10" :loading="busy" @change="load"><template #cell-actions="{ row }"><IconButton action="view" :label="t('rbacDetails')" :disabled="busy" @click="details(row)" /></template></DataTable>
         <FormModal v-if="editing" :title="t('templateCreate')" :subtitle="t('templateImmutableHelp')" :busy="busy" @close="editing = false">
         <form class="flex flex-col gap-4" @submit.prevent="save()">
             <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ t(error) }}</p>

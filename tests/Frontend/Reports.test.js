@@ -36,11 +36,14 @@ it('freezes applied filters for XLSX and PDF until the next report request', asy
     await wrapper.get('#report-from').setValue('01/10/2026'); await wrapper.get('#report-search').setValue('safety');
     await wrapper.get('form').trigger('submit'); await flushPromises();
     await wrapper.get('#report-search').setValue('unapplied change');
+    await wrapper.get(`th button[aria-label="Sort ${en.searchIdentity} ascending"]`).trigger('click'); await flushPromises();
+    expect(Object.fromEntries(new URL(fetch.mock.calls.at(-1)[0], 'http://localhost').searchParams)).toMatchObject({ search: 'safety', sort_by: 'number', sort_direction: 'asc', page: '1' });
     const link = wrapper.findAll('a').find(a => a.text() === en.reportDownloadXlsx).attributes('href');
-    expect(link).toContain('search=safety'); expect(link).toContain('date_from=2026-10-01'); expect(link).not.toContain('unapplied');
+    expect(link).toContain('search=safety'); expect(link).toContain('sort_by=number'); expect(link).toContain('date_from=2026-10-01'); expect(link).not.toContain('unapplied');
     await wrapper.findAll('button').find(b => b.text() === en.reportPreviewPdf).trigger('click'); await flushPromises();
     expect(wrapper.get('[data-preview]').attributes('data-url')).toContain('format=pdf');
     expect(wrapper.get('[data-preview]').attributes('data-url')).toContain('search=safety');
+    expect(wrapper.get('[data-preview]').attributes('data-url')).toContain('sort_direction=asc');
     expect(fetch.mock.calls.at(-1)[0]).toContain('company_id=1');
 });
 it('requires explicit report permission and clears rows on context revocation', async () => {

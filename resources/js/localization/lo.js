@@ -966,6 +966,8 @@ export default {
     uiPreviewSaved: 'ກວດສອບແບບຟອມຕົວຢ່າງແລ້ວ. ບໍ່ມີການບັນທຶກຂໍ້ມູນ.',
     uiEmpty: 'ບໍ່ມີລາຍການສະແດງ.',
     uiTableHelp: 'ໃຊ້ປຸ່ມຫົວຖັນເພື່ອຈັດລຽງ. ເລື່ອນຕາມແນວນອນເພື່ອເບິ່ງຖັນເພີ່ມເຕີມ.',
+    uiSortInvalid: 'ເລືອກຖັນ ແລະ ທິດທາງການຈັດລຽງທີ່ຮອງຮັບ.',
+    uiTableScrollHelp: 'ເລື່ອນຕາມແນວນອນເພື່ອເບິ່ງຖັນເພີ່ມເຕີມ.',
     uiSortAscending: 'ຈັດລຽງ {column} ຈາກນ້ອຍຫາຫຼາຍ',
     uiSortDescending: 'ຈັດລຽງ {column} ຈາກຫຼາຍຫານ້ອຍ',
     uiPageSummary: 'ໜ້າ {page} ຈາກ {pages} · {total} ລາຍການ',

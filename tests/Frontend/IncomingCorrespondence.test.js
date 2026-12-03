@@ -25,14 +25,14 @@ afterAll(() => {
     }
 });
 function response(data, status = 200) { return { ok: status < 400, status, json: async () => structuredClone(data) }; }
-function server({ mutationError = null, detailError = null, contexts = [scope], relatedOutgoing = [] } = {}) {
+function server({ mutationError = null, detailError = null, contexts = [scope], relatedOutgoing = [], listTotal = 1 } = {}) {
     let record = structuredClone(draft);
     const fetch = vi.fn(async (url, options = {}) => {
         const path = new URL(url, 'http://localhost').pathname;
         const method = options.method ?? 'GET';
         if (path.endsWith('/contexts')) { return response({ data: contexts.map(item => ({ ...item, company: { name_en: 'Example company' }, site: { name_en: 'Example site' } })) }); }
         if (path.endsWith('/lookups')) { return response({ data: [type] }); }
-        if (method === 'GET' && path === '/incoming') { return response({ data: [record], meta: { total: 1 } }); }
+        if (method === 'GET' && path === '/incoming') { return response({ data: [record], meta: { total: listTotal } }); }
         if (method === 'GET') { return detailError ? response(detailError.body, detailError.status) : response({ data: record, related_outgoing: relatedOutgoing, audits: [{ id: 1, action: 'created', created_at: '2026-10-26', actor_id: 5 }] }); }
         if (mutationError) { return response(mutationError.body, mutationError.status); }
         const body = JSON.parse(options.body);
@@ -97,6 +97,42 @@ describe('incoming correspondence', () => {
         expect(button(wrapper, 'Preview PDF')).toBeDefined();
         expect(wrapper.find('a[target="_blank"]').exists()).toBe(false);
     });
+    it('preserves applied server sorting through paging, filters and Back, then clears it on reset or workspace change', async () => {
+        const fetch = server({ listTotal: 21 });
+        const wrapper = await render();
+        const listQuery = () => new URL(fetch.mock.calls.filter(([url]) => new URL(url, 'http://localhost').pathname === '/incoming').at(-1)[0], 'http://localhost').searchParams;
+        const sortSubject = () => wrapper.get(`th button[aria-label^="Sort ${en['incoming-subject']}"]`);
+
+        await button(wrapper, en.uiNext).trigger('click'); await flushPromises();
+        expect(listQuery().get('page')).toBe('2');
+        await sortSubject().trigger('click'); await flushPromises();
+        expect(Object.fromEntries(listQuery())).toMatchObject({ page: '1', sort_by: 'subject', sort_direction: 'asc' });
+        await sortSubject().trigger('click'); await flushPromises();
+        expect(listQuery().get('sort_direction')).toBe('desc');
+        await wrapper.get('#incoming-filter-search').setValue('Applied value');
+        await button(wrapper, 'Apply filters').trigger('submit'); await flushPromises();
+        await wrapper.get('#incoming-filter-search').setValue('Unapplied value');
+        const exportQuery = new URL(wrapper.get('a[href*="/export"]').attributes('href'), 'http://localhost').searchParams;
+        expect(Object.fromEntries(exportQuery)).toMatchObject({ search: 'Applied value', sort_by: 'subject', sort_direction: 'desc' });
+        await button(wrapper, en.uiNext).trigger('click'); await flushPromises();
+        await openDetail(wrapper);
+        await wrapper.get('[data-page-back]').trigger('click'); await flushPromises();
+        expect(Object.fromEntries(listQuery())).toMatchObject({ page: '2', search: 'Applied value', sort_by: 'subject', sort_direction: 'desc' });
+        expect(sortSubject().element.closest('th').getAttribute('aria-sort')).toBe('descending');
+
+        await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true); await flushPromises();
+        expect(Object.fromEntries(listQuery())).toMatchObject({ page: '1', sort_by: 'subject', language: 'lo' });
+        expect(wrapper.get('th[aria-sort="descending"] button').attributes('aria-label')).toContain(lo['incoming-subject']);
+        await wrapper.get('#incoming-reset-filters').trigger('click'); await flushPromises();
+        expect(listQuery().has('sort_by')).toBe(false);
+        expect(listQuery().has('search')).toBe(false);
+
+        await wrapper.get('th button').trigger('click'); await flushPromises();
+        await wrapper.setProps({ scope: { ...scope, key: '8:site', site_id: 8, department_id: null } }); await flushPromises();
+        expect(Object.fromEntries(listQuery())).toMatchObject({ site_id: '8', page: '1', all_departments: '1' });
+        expect(listQuery().has('sort_by')).toBe(false);
+    });
+
     it('loads exact scope, renders escaped metadata and opens authorized detail', async () => {
         const fetch = server(); const wrapper = await render();
         expect(fetch.mock.calls[0][0]).toContain('company_id=4&site_id=7');

@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import UiButton from './ui/UiButton.vue';
 import IconButton from './ui/IconButton.vue';
@@ -45,10 +46,11 @@ const userOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...user
 const unitOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...units.value.map(unit => ({ value: unit.id, label: unitLabel(unit) }))]);
 const typeOptions = computed(() => ['company', 'site', 'department'].filter(type => props.scope.scope_type !== 'site' || type !== 'company').map(type => ({ value: type, label: t(`membershipType-${type}`) })));
 const displayRows = computed(() => rows.value.map(row => ({ ...row, account: row.user.name, company_name: label(row.company), site_name: label(row.site), department_name: label(row.department), scope_name: t(`membershipType-${row.membership_type}`) })));
+const { sort, sortParams, resetSort, trackRequest } = useTableSort();
 const columns = computed(() => [
-    { key: 'account', label: t('rbacAccount') }, { key: 'company_name', label: t('company') }, { key: 'site_name', label: t('site') },
-    { key: 'department_name', label: t('membershipDepartment') }, { key: 'scope_name', label: t('membershipScope') },
-    { key: 'status', label: t('membershipEffectiveStatus') }, { key: 'actions', label: t('rbacActions') },
+    { key: 'account', sortable: true, label: t('rbacAccount') }, { key: 'company_name', sortable: true, label: t('company') }, { key: 'site_name', sortable: true, label: t('site') },
+    { key: 'department_name', sortable: true, label: t('membershipDepartment') }, { key: 'scope_name', sortable: true, label: t('membershipScope') },
+    { key: 'status', align: 'center', label: t('membershipEffectiveStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') },
 ]);
 const confirmationMessage = computed(() => {
     const action = pending.value;
@@ -64,7 +66,7 @@ function handleError(error) {
     const known = Object.values(error.fields ?? {}).flat().find(message => /^(membership|rbac)/.test(message));
     errorKey.value = known ?? (/^(membership|rbac)/.test(error.message) ? error.message : 'rbacRequestFailed');
     if ([401, 403, 419].includes(error.status)) {
-        controller?.abort(); candidateController?.abort();
+        resetSort(); controller?.abort(); candidateController?.abort();
         authorityRevoked.value = true; loading.value = false; searching.value = false;
         rows.value = []; users.value = []; units.value = []; assignOpen.value = false;
         confirmationOpen.value = false;
@@ -73,18 +75,20 @@ function handleError(error) {
 }
 async function loadRows() {
     const signal = controller?.signal;
+    const current = trackRequest(signal);
     loading.value = true;
     try {
-        const response = await request(url(props.endpoints.memberships, { page: page.value, per_page: 10 }), { signal });
-        if (signal?.aborted) { return; }
+        const response = await request(url(props.endpoints.memberships, { page: page.value, per_page: 10, ...sortParams.value, language: language.value }), { signal });
+        if (!current()) { return; }
         rows.value = response.data; total.value = response.meta.total;
-    } catch (error) { if (!signal?.aborted) { handleError(error); } }
-    finally { if (!signal?.aborted) { loading.value = false; } }
+    } catch (error) { if (current()) { handleError(error); } }
+    finally { if (current()) { loading.value = false; } }
 }
 function clearCandidates() {
     users.value = []; units.value = []; selectedUser.value = ''; selectedUnit.value = ''; confirmRegrant.value = false;
 }
 async function reset() {
+    resetSort();
     controller?.abort(); candidateController?.abort(); controller = new AbortController();
     authorityRevoked.value = false;
     if (props.scope.scope_type === 'site' && unitType.value === 'company') { unitType.value = 'site'; }
@@ -140,6 +144,7 @@ async function confirmAction() {
     finally { saving.value = false; }
 }
 watch(() => props.scope.scope_key, reset, { immediate: true });
+watch(language, () => { if (sort.value.key) { page.value = 1; loadRows(); } });
 watch(unitType, () => { candidateController?.abort(); searching.value = false; clearCandidates(); });
 onBeforeUnmount(() => { controller?.abort(); candidateController?.abort(); });
 </script>
@@ -151,7 +156,7 @@ onBeforeUnmount(() => { controller?.abort(); candidateController?.abort(); });
             <UiButton v-if="can('memberships.manage') && can('users.view')" data-open-assign :disabled="saving || loading" @click="errorKey = ''; assignOpen = true">{{ t('membershipAssign') }}</UiButton>
         </div>
         <p v-if="errorKey && !assignOpen" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ t(errorKey) }}</p>
-        <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('membershipTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="loadRows">
+        <DataTable v-model:page="page" v-model:sort="sort" :rows="displayRows" :columns="columns" :caption="t('membershipTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="loadRows">
             <template #cell-status="{ row }"><StatusBadge :status="row.status" /></template>
             <template #cell-actions="{ row }">
                 <div v-if="can('memberships.manage') && row.manageable" class="flex gap-2">

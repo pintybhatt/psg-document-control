@@ -1,5 +1,6 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { useTableSort } from '../utilities/tableSort.js';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import DataTable from './ui/DataTable.vue';
 import StatusBadge from './ui/StatusBadge.vue';
 import UiButton from './ui/UiButton.vue';
@@ -37,13 +38,14 @@ const confirmDelete = ref(false);
 let controller;
 let disposed = false;
 const label = record => record?.[language.value === 'lo' ? 'name_lo' : 'name_en'] ?? '';
-const columns = computed(() => [{ key: 'label', label: t('orgName') }, { key: 'code', label: t('orgCode'), type: 'reference' }, { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') }]);
+const { sort, sortParams, resetSort } = useTableSort();
+const columns = computed(() => [{ key: 'label', sortable: true, label: t('orgName') }, { key: 'code', sortable: true, label: t('orgCode'), type: 'reference' }, { key: 'status', sortable: true, align: 'center', sortValue: row => Number(row.active), label: t('uiStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') }]);
 const displayRows = computed(() => rows.value.map(row => ({ ...row, label: label(row), status_key: row.active ? 'active' : 'inactive', status: t(row.active ? 'rbacActive' : 'rbacInactive') })));
 function handleError(failure) {
     if (disposed || failure.name === 'AbortError') { return; }
     fields.value = failure.fields ?? {};
     errorKey.value = Object.values(fields.value).flat().find(key => key.startsWith('org')) ?? 'rbacRequestFailed';
-    if ([401, 403, 419].includes(failure.status)) { rows.value = []; form.value = null; confirm.value = false; emit('unauthorized', failure); }
+    if ([401, 403, 419].includes(failure.status)) { resetSort(); rows.value = []; form.value = null; confirm.value = false; emit('unauthorized', failure); }
 }
 async function load() {
     controller?.abort(); controller = new AbortController();
@@ -52,6 +54,9 @@ async function load() {
     const listing = kind.value;
     const term = appliedSearch.value;
     const parameters = new URLSearchParams({ page: term ? 1 : page.value, per_page: term ? 50 : 10 });
+    if (!term && sort.value.key) {
+        for (const [key, value] of Object.entries({ ...sortParams.value, language: language.value })) { parameters.set(key, value); }
+    }
     if (listing !== 'companies') { parameters.set('company_id', company.value.id); }
     if (listing === 'departments') { parameters.set('site_id', site.value.id); }
     try {
@@ -79,7 +84,7 @@ function navigate(target, parent = null) {
     if (target === 'companies') { company.value = null; site.value = null; }
     if (target === 'sites') { company.value = parent ?? company.value; site.value = null; }
     if (target === 'departments' && parent) { site.value = parent; }
-    kind.value = target; form.value = null; confirm.value = false; fields.value = {};
+    resetSort(); kind.value = target; form.value = null; confirm.value = false; fields.value = {};
     search.value = '';
     searchRecords();
 }
@@ -126,6 +131,9 @@ async function remove() {
     finally { saving.value = false; }
 }
 load();
+watch(language, () => {
+    if (!appliedSearch.value && sort.value.key === 'label') { page.value = 1; load(); }
+});
 onBeforeUnmount(() => { disposed = true; controller?.abort(); });
 </script>
 
@@ -150,9 +158,9 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); });
             <TextInput v-model="search" type="search" :label="t(`orgSearch-${kind}`)" :placeholder="t('orgSearchPlaceholder')" />
             <UiButton type="submit" variant="secondary" :loading="loading">{{ t('userFind') }}</UiButton>
         </form>
-        <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t(`org-${kind}`)" :loading="loading" :server-side="!appliedSearch" :total="total" :per-page="10" @change="!appliedSearch && load()">
+        <DataTable v-model:page="page" v-model:sort="sort" :rows="displayRows" :columns="columns" :caption="t(`org-${kind}`)" :loading="loading" :server-side="!appliedSearch" :total="total" :per-page="10" @change="!appliedSearch && load()">
             <template #cell-status="{ row }"><StatusBadge :status="row.status_key" :label="row.status" /></template>
-            <template #cell-actions="{ row }"><div class="flex flex-wrap gap-2"><IconButton action="edit" :label="t('rbacEdit')" :disabled="saving" @click="edit(row)" /><IconButton v-if="kind === 'departments'" action="delete" :label="t('orgDelete')" :disabled="saving" @click="prepareDelete(row)" /><UiButton v-if="kind !== 'departments'" variant="secondary" :disabled="saving" @click="navigate(kind === 'companies' ? 'sites' : 'departments', row)">{{ t(kind === 'companies' ? 'orgSites' : 'orgDepartments') }}</UiButton></div></template>
+            <template #cell-actions="{ row }"><div class="flex flex-wrap justify-center gap-2"><IconButton action="edit" :label="t('rbacEdit')" :disabled="saving" @click="edit(row)" /><IconButton v-if="kind === 'departments'" action="delete" :label="t('orgDelete')" :disabled="saving" @click="prepareDelete(row)" /><UiButton v-if="kind !== 'departments'" variant="secondary" :disabled="saving" @click="navigate(kind === 'companies' ? 'sites' : 'departments', row)">{{ t(kind === 'companies' ? 'orgSites' : 'orgDepartments') }}</UiButton></div></template>
         </DataTable>
         <FormModal v-if="form" size="md" :title="t(`org${editing ? 'Edit' : 'Add'}-${kind}`)" :subtitle="editing ? t('orgIdentityNotice') : [label(company), label(site)].filter(Boolean).join(' / ')" :busy="saving" @close="form = null">
         <form ref="editor" novalidate class="flex flex-col gap-4" @submit.prevent="prepareSave">

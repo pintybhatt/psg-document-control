@@ -470,10 +470,10 @@ class IncomingCorrespondenceTest extends TestCase
         $secondType = DocumentType::factory()->create(['scope_id' => $scope->id, 'category_id' => $type->category_id, 'name_en' => 'Official Notice', 'name_lo' => 'ແຈ້ງການ']);
         $secondType->registers()->attach($register->id, ['scope_id' => $scope->id]);
 
-        $siteDoc = $this->postJson($this->url($scope), $this->payload($scope, $type, ['subject' => 'Alpha site memo', 'channel' => 'post']))->assertCreated()->json('data');
+        $siteDoc = $this->postJson($this->url($scope), $this->payload($scope, $type, ['subject' => 'Alpha site memo', 'received_date' => '2026-10-25', 'channel' => 'post']))->assertCreated()->json('data');
         $itDraft = $this->postJson($this->url($scope), $this->payload($scope, $secondType, ['department_id' => $it->id, 'subject' => 'Beta IT notice', 'channel' => 'courier']))->assertCreated()->json('data');
         $itDoc = $this->postJson($this->url($scope, '/'.$itDraft['id'].'/register', ['department_id' => $it->id]))->assertOk()->json('data');
-        $admDoc = $this->postJson($this->url($scope), $this->payload($scope, $type, ['department_id' => $adm->id, 'subject' => 'Gamma ADM letter', 'channel' => 'email']))->assertCreated()->json('data');
+        $admDoc = $this->postJson($this->url($scope), $this->payload($scope, $type, ['department_id' => $adm->id, 'subject' => 'Gamma ADM letter', 'received_date' => '2026-11-02', 'channel' => 'email']))->assertCreated()->json('data');
 
         $admin = User::factory()->create();
         UserRoleAssignment::query()->create(['user_id' => $admin->id, 'role_id' => Role::query()->where('code', Role::SYSTEM_ADMINISTRATOR_CODE)->value('id'), 'scope_id' => AuthorizationScope::context('global')->id, 'active' => true]);
@@ -492,8 +492,26 @@ class IncomingCorrespondenceTest extends TestCase
         $this->getJson($allUrl.'&filter_status=draft')->assertOk()->assertJsonPath('meta.total', 2);
         $this->getJson($allUrl.'&filter_channel=courier&search=Beta')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $itDoc['id']);
 
+        $this->assertSame([$admDoc['id'], $itDoc['id']], array_column($page1, 'id'));
+        $sorted = $this->getJson($allUrl.'&per_page=2&sort_by=subject&sort_direction=asc')->assertOk()->assertJsonPath('meta.total', 3)->json('data');
+        $this->assertSame([$siteDoc['id'], $itDoc['id']], array_column($sorted, 'id'));
+        $this->getJson($allUrl.'&per_page=2&page=2&sort_by=subject&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $admDoc['id']);
+        $this->getJson($allUrl.'&filter_status=draft&sort_by=subject&sort_direction=desc')->assertOk()
+            ->assertJsonPath('data.0.id', $admDoc['id'])->assertJsonPath('data.1.id', $siteDoc['id']);
+        $this->getJson($allUrl.'&sort_by=received_date&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $siteDoc['id'])->assertJsonPath('data.2.id', $admDoc['id']);
+        $this->getJson($allUrl.'&per_page=1&page=2&sort_by=received_date&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $itDoc['id']);
+        $this->getJson($allUrl.'&sort_by=department&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $admDoc['id'])->assertJsonPath('data.2.id', $siteDoc['id']);
+        $this->getJson($allUrl.'&sort_by=department&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $itDoc['id'])->assertJsonPath('data.2.id', $siteDoc['id']);
+        $this->getJson($allUrl.'&sort_by=internal_number&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $itDoc['id']);
+        $this->getJson($allUrl.'&sort_by=status_label&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $itDoc['id']);
+        $this->getJson($allUrl.'&sort_by=profile_id&sort_direction=asc')->assertUnprocessable()->assertJsonValidationErrors('sort_by');
+        $this->getJson($allUrl.'&sort_by=subject&sort_direction='.urlencode('desc, scope_id'))->assertUnprocessable()->assertJsonValidationErrors('sort_direction');
+        $this->getJson($allUrl.'&sort_by=subject')->assertUnprocessable()->assertJsonValidationErrors('sort_direction');
+        $this->getJson($allUrl.'&sort_by=due_label&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $admDoc['id']);
+        $this->getJson($allUrl.'&sort_by=sender_organization&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $admDoc['id']);
+
         // Excel export with all_departments=1 includes all matching authorized rows across departments and excludes confidential rows.
-        $xlsxAll = $this->get($this->url($scope, '/export', ['all_departments' => 1, 'format' => 'xlsx']))->assertOk()->getContent();
+        $xlsxAll = $this->get($this->url($scope, '/export', ['all_departments' => 1, 'format' => 'xlsx', 'sort_by' => 'subject', 'sort_direction' => 'asc']))->assertOk()->getContent();
         $path = tempnam(sys_get_temp_dir(), 'dcms-in-all-');
         try {
             file_put_contents($path, $xlsxAll);
@@ -501,7 +519,7 @@ class IncomingCorrespondenceTest extends TestCase
             $sheet = $book->getActiveSheet();
             $this->assertSame(10, $sheet->getHighestDataRow());
             $subjects = [$sheet->getCell('B8')->getValue(), $sheet->getCell('B9')->getValue(), $sheet->getCell('B10')->getValue()];
-            $this->assertEqualsCanonicalizing(['Alpha site memo', 'Beta IT notice', 'Gamma ADM letter'], $subjects);
+            $this->assertSame(['Alpha site memo', 'Beta IT notice', 'Gamma ADM letter'], $subjects);
             $this->assertStringContainsString('All authorized departments', (string) $sheet->getCell('A2')->getValue());
             $book->disconnectWorksheets();
         } finally {

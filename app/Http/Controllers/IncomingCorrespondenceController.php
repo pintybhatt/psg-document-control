@@ -10,6 +10,7 @@ use App\Authorization\ManageIncomingOperations;
 use App\CorrespondenceReport;
 use App\Http\Requests\IncomingCorrespondenceRequest;
 use App\Http\Resources\IncomingCorrespondenceResource;
+use App\Http\TableSort;
 use App\Models\DocumentType;
 use App\Models\IncomingCorrespondence;
 use App\Models\IncomingCorrespondenceAudit;
@@ -69,7 +70,7 @@ class IncomingCorrespondenceController extends Controller
             $request->filled('department_id') ? $request->integer('department_id') : null,
             $request->boolean('all_departments')
         );
-        $query = $incoming->listingQuery($request->user(), $contexts)->orderByDesc('incoming_correspondences.id');
+        $query = $incoming->listingQuery($request->user(), $contexts);
         if ($request->filled('search')) {
             $search = '%'.$request->input('search').'%';
             $query->where(fn (Builder $query): Builder => $query->where('incoming_correspondences.subject', 'like', $search)->orWhere('incoming_correspondences.sender_organization', 'like', $search)->orWhere('incoming_correspondences.internal_number', 'like', $search)->orWhere('incoming_correspondences.external_reference', 'like', $search));
@@ -96,7 +97,18 @@ class IncomingCorrespondenceController extends Controller
             $query->whereHas('operation', fn (Builder $query): Builder => $query->where('response_required', true)->when($request->input('filter_response') === 'pending', fn (Builder $query): Builder => $query->whereNull('response_completed_at'), fn (Builder $query): Builder => $query->whereNotNull('response_completed_at')));
         }
 
-        return $query;
+        $status = "CASE WHEN incoming_correspondences.status = 'draft' THEN 'draft' ELSE COALESCE((SELECT status FROM incoming_correspondence_operations WHERE correspondence_id = incoming_correspondences.id), 'received') END";
+        TableSort::apply($query, $request, [
+            'internal_number' => "NULLIF(incoming_correspondences.internal_number, '')",
+            'subject' => "NULLIF(incoming_correspondences.subject, '')",
+            'department' => TableSort::departmentName('incoming_correspondences', $request->input('language') === 'lo'),
+            'sender_organization' => "NULLIF(incoming_correspondences.sender_organization, '')",
+            'received_date' => 'incoming_correspondences.received_date',
+            'due_label' => '(SELECT due_date FROM incoming_correspondence_operations WHERE correspondence_id = incoming_correspondences.id)',
+            'status_label' => TableSort::documentStatus('('.$status.')'),
+        ], 'incomingValidation');
+
+        return $query->orderByDesc('incoming_correspondences.id');
     }
 
     public function export(IncomingCorrespondenceRequest $request, ManageIncomingCorrespondence $manager, CorrespondenceReport $report): Response

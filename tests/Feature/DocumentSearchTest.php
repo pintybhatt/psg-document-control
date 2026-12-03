@@ -50,6 +50,11 @@ class DocumentSearchTest extends TestCase
         $this->getJson($this->searchUrl($incoming))->assertOk()->assertJsonPath('meta.total', 3)->assertJsonCount(3, 'data');
         $this->getJson($this->searchUrl($incoming, ['search' => 'ຄວາມປອດໄພ']))->assertOk()->assertJsonPath('meta.total', 2);
         $this->getJson($this->searchUrl($incoming, ['search' => 'DEMO/SOP/001', 'exact' => 1]))->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $controlled->id)->assertJsonPath('data.0.register', 'controlled')->assertJsonPath('data.0.internal_number', null);
+        $this->getJson($this->searchUrl($incoming, ['sort_by' => 'title', 'sort_direction' => 'asc', 'language' => 'lo', 'search' => 'ຄວາມປອດໄພ']))
+            ->assertOk()->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.register', 'controlled')->assertJsonPath('data.1.register', 'outgoing');
+        $this->getJson($this->searchUrl($incoming, ['sort_by' => 'type', 'sort_direction' => 'desc']))->assertOk()->assertJsonPath('meta.total', 3);
+        $this->getJson($this->searchUrl($incoming, ['register' => 'outgoing', 'revision' => 'R00', 'sort_by' => 'title', 'sort_direction' => 'asc']))
+            ->assertOk()->assertJsonPath('meta.total', 0);
         $this->getJson($this->searchUrl($incoming, ['register' => 'outgoing']))->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $outgoing->id);
     }
 

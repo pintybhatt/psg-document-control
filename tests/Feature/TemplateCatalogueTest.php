@@ -108,6 +108,8 @@ class TemplateCatalogueTest extends TestCase
         $this->assertNull($entry['attachment_version_id']);
         $this->assertArrayNotHasKey('download_url', $entry);
         $this->getJson($this->catalogueUrl($scope))->assertOk()->assertJsonPath('publication_enabled', true)->assertJsonPath('meta.total', 1);
+        $this->getJson($this->catalogueUrl($scope).'&sort_by=state&sort_direction=asc')
+            ->assertOk()->assertJsonPath('data.0.id', $entry['id']);
         $this->assertDatabaseHas('document_template_audits', ['template_id' => $entry['id'], 'actor_id' => $actor->id, 'action' => 'created']);
         $this->assertDatabaseCount('numbering_counters', 0);
     }

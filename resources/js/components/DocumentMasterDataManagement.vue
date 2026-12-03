@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import UiButton from './ui/UiButton.vue';
 import IconButton from './ui/IconButton.vue';
@@ -19,6 +20,7 @@ const emit = defineEmits(['unauthorized']);
 const { t, language } = useLocalization();
 const request = createJsonClient(props.csrfToken);
 const kinds = ['types', 'categories', 'registers'];
+const sorting = Object.fromEntries(kinds.map(kind => [kind, useTableSort()]));
 const selectedKind = ref('types');
 const visibleKind = computed(() => props.kind || selectedKind.value);
 const identities = ['incoming', 'outgoing', 'controlled'];
@@ -45,18 +47,18 @@ const label = row => row?.[language.value === 'lo' ? 'name_lo' : 'name_en'] ?? '
 const registerLabel = key => t(`masterRegister-${key}`);
 const recordLabel = (kind, row) => kind === 'registers' ? registerLabel(row.register_key) : label(row);
 const columns = kind => [
-    { key: 'display_code', label: t('masterCode') }, { key: 'display_name', label: t('masterName') },
-    ...(kind === 'types' ? [{ key: 'category_name', label: t('masterCategory') }, { key: 'register_names', label: t('masterRegisters') }] : []),
-    ...(kind === 'categories' ? [{ key: 'retention_policy', label: t('retentionPolicy') }] : []),
-    { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') },
+    { key: 'display_code', sortable: true, label: t('masterCode') }, { key: 'display_name', sortable: kind !== 'registers', label: t('masterName') },
+    ...(kind === 'types' ? [{ key: 'category_name', sortable: true, label: t('masterCategory') }, { key: 'register_names', label: t('masterRegisters') }] : []),
+    ...(kind === 'categories' ? [{ key: 'retention_policy', sortable: true, label: t('retentionPolicy') }] : []),
+    { key: 'status', align: 'center', label: t('uiStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') },
 ];
 const displayRows = kind => lists[kind].rows.map(row => ({ ...row, display_code: row.code ?? row.register_key, display_name: recordLabel(kind, row), category_name: label(row.category), register_names: lists.registers.rows.filter(register => row.register_ids?.includes(register.id)).map(register => registerLabel(register.register_key)).join(', '), status_key: !row.active ? 'inactive' : row.effective ? 'active' : 'blocked', status: t(!row.active ? 'rbacInactive' : row.effective ? 'rbacActive' : 'masterBlocked') }));
 const categories = computed(() => [{ value: '', label: t('uiChoose') }, ...categoryOptions.value.map(row => ({ value: row.id, label: label(row), disabled: !row.active }))]);
 const registers = computed(() => identities.map(key => ({ value: key, label: registerLabel(key), disabled: lists.registers.rows.some(row => row.register_key === key) })));
 const confirmationMessage = computed(() => pending.value ? `${t(pending.value.row.active ? 'masterDeactivateConfirm' : 'masterActivateConfirm')} ${recordLabel(pending.value.kind, pending.value.row)}` : '');
 function scopeData() { return { scope_type: props.scope.scope_type, company_id: props.scope.company_id, site_id: props.scope.site_id }; }
-function url(endpoint, page = 1, perPage = 10) {
-    return `${endpoint}?${new URLSearchParams(Object.entries({ ...scopeData(), page, per_page: perPage }).filter(([, value]) => value !== null))}`;
+function url(endpoint, page = 1, perPage = 10, extra = {}) {
+    return `${endpoint}?${new URLSearchParams(Object.entries({ ...scopeData(), page, per_page: perPage, ...extra }).filter(([, value]) => value !== null))}`;
 }
 function handleError(error) {
     if (error.name === 'AbortError') { return; }
@@ -65,25 +67,26 @@ function handleError(error) {
     if (!/^(rbac|master|retention)/.test(errorKey.value)) { errorKey.value = 'rbacRequestFailed'; }
     if ([401, 403, 419].includes(error.status)) {
         revoked.value = true; controller?.abort(); editor.value = null; confirmationOpen.value = false; pending.value = null;
-        for (const kind of kinds) { Object.assign(lists[kind], { rows: [], total: 0, loading: false }); }
+        for (const kind of kinds) { sorting[kind].resetSort(); Object.assign(lists[kind], { rows: [], total: 0, loading: false }); }
         classifications.value = []; categoryOptions.value = []; registerOptions.value = [];
         emit('unauthorized', error);
     }
 }
 async function loadList(kind, signal = controller?.signal) {
+    const current = sorting[kind].trackRequest(signal);
     lists[kind].loading = true;
     try {
-        const result = await request(url(props.endpoints[kind], lists[kind].page), { signal });
-        if (!signal?.aborted) { lists[kind].rows = result.data; lists[kind].total = result.meta.total; }
-    } catch (error) { if (!signal?.aborted) { handleError(error); } }
-    finally { if (!signal?.aborted) { lists[kind].loading = false; } }
+        const result = await request(url(props.endpoints[kind], lists[kind].page, 10, { ...sorting[kind].sortParams.value, language: language.value }), { signal });
+        if (current()) { lists[kind].rows = result.data; lists[kind].total = result.meta.total; }
+    } catch (error) { if (current()) { handleError(error); } }
+    finally { if (current()) { lists[kind].loading = false; } }
 }
 async function reset() {
     controller?.abort(); controller = new AbortController();
     const signal = controller.signal;
     revoked.value = false; editor.value = null; confirmationOpen.value = false; pending.value = null;
     errorKey.value = ''; fields.value = {}; classifications.value = []; categoryOptions.value = []; registerOptions.value = []; optionsLoading.value = false;
-    for (const kind of kinds) { Object.assign(lists[kind], { rows: [], total: 0, page: 1 }); }
+    for (const kind of kinds) { sorting[kind].resetSort(); Object.assign(lists[kind], { rows: [], total: 0, page: 1 }); }
     await Promise.all(kinds.map(kind => loadList(kind, signal)));
     if (signal.aborted) { return; }
     try {
@@ -167,6 +170,11 @@ async function toggle() {
     finally { saving.value = false; }
 }
 function fieldError(name) { return fields.value[name]?.[0] ?? ''; }
+watch(language, () => {
+    for (const kind of kinds) {
+        if (sorting[kind].sort.value.key) { lists[kind].page = 1; loadList(kind); }
+    }
+});
 watch(() => props.scope.scope_key, reset, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
 </script>
@@ -181,10 +189,10 @@ onBeforeUnmount(() => controller?.abort());
                 <h4 :id="`master-${kind}`" class="font-semibold">{{ t(`master-${kind}`) }}</h4>
                 <UiButton v-if="canManage && (kind !== 'registers' || lists.registers.total < 3)" :disabled="saving || lists[kind].loading || optionsLoading" @click="openEditor(kind)">{{ t('masterCreate') }} · {{ t(`master-${kind}`) }}</UiButton>
             </div>
-            <DataTable v-model:page="lists[kind].page" :rows="displayRows(kind)" :columns="columns(kind)" :caption="t(`master-${kind}`)" :loading="lists[kind].loading" server-side :total="lists[kind].total" :per-page="10" @change="loadList(kind)">
+            <DataTable v-model:page="lists[kind].page" v-model:sort="sorting[kind].sort.value" :rows="displayRows(kind)" :columns="columns(kind)" :caption="t(`master-${kind}`)" :loading="lists[kind].loading" server-side :total="lists[kind].total" :per-page="10" @change="loadList(kind)">
                 <template #cell-retention_policy="{ row }">{{ t(`retention-${row.retention_policy ?? 'unconfigured'}`) }}</template>
                 <template #cell-status="{ row }"><StatusBadge :status="!row.active ? 'inactive' : row.effective ? 'effective' : 'pending'" :label="row.status" /></template>
-                <template #cell-actions="{ row }"><div class="flex flex-wrap gap-2">
+                <template #cell-actions="{ row }"><div class="flex flex-wrap justify-center gap-2">
                     <IconButton :action="canManage ? 'edit' : 'view'" :label="t(canManage ? 'rbacEdit' : 'rbacDetails')" :disabled="saving || optionsLoading" @click="openEditor(kind, row)" />
                     <IconButton v-if="canManage" :action="row.active ? 'deactivate' : 'activate'" :label="t(row.active ? 'membershipSuspend' : 'membershipActivate')" :disabled="saving" @click="prepareToggle(kind, row)" />
                 </div></template>

@@ -1,6 +1,7 @@
 <script setup>
 import DocumentApprovalPanel from './DocumentApprovalPanel.vue';
 import DocumentStorage from './DocumentStorage.vue';
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatDate, formatDateTime } from '../utilities/dates.js';
 import { createJsonClient } from '../utilities/jsonClient.js';
@@ -144,13 +145,14 @@ const statusOptions = computed(() => [{ value: '', label: t('controlledAllStatus
 const terminalOptions = computed(() => (detail.value?.status === 'current' ? ['obsolete', 'superseded'] : ['archived']).map(value => ({ value, label: t(`controlledStatus-${value}`) })));
 const classificationOptions = computed(() => ['normal', 'confidential', 'highly_confidential'].map(value => ({ value, label: t(`confidentiality-${value}`) })));
 const replacementOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...replacements.value.filter(item => item.id !== detail.value?.id).map(item => ({ value: item.id, label: item.document_code }))]);
+const { sort, sortParams, resetSort, trackRequest } = useTableSort();
 const columns = computed(() => [
-    { key: 'document_code', label: t('controlled-document_code'), type: 'reference' },
-    { key: 'title', label: t('controlledTitleLabel') },
-    { key: 'department', label: t('controlledOwnerDepartment') },
-    { key: 'revision', label: t('controlledRevision'), align: 'center' },
-    { key: 'status', label: t('uiStatus'), align: 'center' },
-    { key: 'effective_review_date', label: t('controlledNextReview'), type: 'date', align: 'center' },
+    { key: 'document_code', sortable: true, label: t('controlled-document_code'), type: 'reference' },
+    { key: 'title', sortable: true, label: t('controlledTitleLabel') },
+    { key: 'department', sortable: true, label: t('controlledOwnerDepartment') },
+    { key: 'revision', sortable: true, label: t('controlledRevision'), align: 'center' },
+    { key: 'status', sortable: true, label: t('uiStatus'), align: 'center' },
+    { key: 'effective_review_date', sortable: true, label: t('controlledNextReview'), type: 'date', align: 'center' },
     { key: 'actions', label: t('rbacActions'), align: 'center' },
 ]);
 const displayRows = computed(() => rows.value.map(item => {
@@ -193,7 +195,7 @@ function resolveRowScope(row) {
     }
     return detailScope.value ?? props.scope;
 }
-function listUrl(extra = {}) { return `${props.endpoint}?${new URLSearchParams(Object.entries({ ...listingScopeData(), ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
+function listUrl(extra = {}) { return `${props.endpoint}?${new URLSearchParams(Object.entries({ ...listingScopeData(), ...sortParams.value, language: language.value, ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
 function url(path = '', extra = {}, target = activeScope.value) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(target), ...extra }).filter(([, value]) => value != null && value !== ''))}`; }
 function fail(failure) {
     if (failure.name === 'AbortError') { return; }
@@ -203,14 +205,15 @@ function fail(failure) {
     if ([401, 403, 404, 419].includes(failure.status)) {
         approvals.value = []; reviews.value = []; reviewAdjustments.value = []; reviewSchedule.value = null; execution.value = null;
         clearSelectedFile(); rows.value = []; detail.value = null; detailScope.value = null; audits.value = []; related.value = []; types.value = []; people.value = []; replacements.value = []; total.value = 0; editing.value = false; action.value = '';
-        if (failure.status !== 404) { controller?.abort(); emit('unauthorized', failure); }
+        if (failure.status !== 404) { resetSort(); page.value = 1; controller?.abort(); emit('unauthorized', failure); }
     }
 }
 async function load(signal = controller?.signal) {
+    const current = trackRequest(signal);
     loading.value = true;
-    try { const result = await request(listUrl({ page: page.value, search: appliedFilters.search, status: appliedFilters.status, type_id: appliedFilters.typeFilter }), { signal }); if (!signal?.aborted) { rows.value = result.data; total.value = result.meta.total; } }
-    catch (failure) { if (!signal?.aborted) { rows.value = []; total.value = 0; fail(failure); } }
-    finally { if (!signal?.aborted) { loading.value = false; } }
+    try { const result = await request(listUrl({ page: page.value, search: appliedFilters.search, status: appliedFilters.status, type_id: appliedFilters.typeFilter }), { signal }); if (current()) { rows.value = result.data; total.value = result.meta.total; } }
+    catch (failure) { if (current()) { rows.value = []; total.value = 0; fail(failure); } }
+    finally { if (current()) { loading.value = false; } }
 }
 async function loadLookups(target = props.scope, signal = controller?.signal) {
     const result = await request(url('/lookups', {}, target), { signal });
@@ -228,6 +231,7 @@ async function applyFilters() {
     await load();
 }
 async function resetFilters() {
+    resetSort();
     departmentFilter.value = 'all'; search.value = ''; status.value = ''; typeFilter.value = '';
     Object.assign(appliedFilters, { departmentFilter: 'all', search: '', status: '', typeFilter: '' });
     page.value = 1; error.value = '';
@@ -259,6 +263,7 @@ async function reset() {
         if (departmentFilter.value !== 'all' && !authorizedDepartmentOptions.value.some(item => item.value === departmentFilter.value)) {
             departmentFilter.value = 'all';
             appliedFilters.departmentFilter = 'all';
+            resetSort();
             page.value = 1;
         }
         if (!detail.value && !editing.value) {
@@ -267,6 +272,7 @@ async function reset() {
         return;
     }
     lastSiteIdentity = siteIdentity.value;
+    resetSort();
     lastLookupKey = '';
     departmentFilter.value = 'all';
     search.value = ''; status.value = ''; typeFilter.value = '';
@@ -427,6 +433,12 @@ async function submitAction() {
     if (action.value === 'status') { Object.assign(body, { status: actionForm.status, reason: actionForm.reason }); if (actionForm.status === 'superseded') { body.replaced_by_id = actionForm.replaced_by_id; } }
     await mutate(`/${detail.value.id}/${action.value}`, body);
 }
+watch(language, () => {
+    if (sort.value.key && !detail.value && !editing.value) {
+        page.value = 1;
+        load();
+    }
+});
 watch(() => [siteIdentity.value, props.scope.key], reset, { immediate: true });
 watch(() => detail.value?.id, () => { namespaceId.value = ''; });
 onBeforeUnmount(() => controller?.abort());
@@ -458,10 +470,10 @@ onBeforeUnmount(() => controller?.abort());
                     </div>
                 </details>
             </form>
-            <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('controlledTitle')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load()">
+            <DataTable v-model:page="page" v-model:sort="sort" :rows="displayRows" :columns="columns" :caption="t('controlledTitle')" :loading="loading" :error="error" server-side :total="total" :per-page="10" @change="load()">
                 <template #cell-document_code="{ row }"><button type="button" :title="row.display_identifier || t('controlledUnnumbered')" :disabled="loading" class="text-left font-semibold text-teal-800 hover:underline" @click="show(row)">{{ row.display_identifier || t('controlledUnnumbered') }}</button><span class="block font-mono text-xs text-slate-500">{{ row.internal_number || '—' }}</span></template>
-                <template #cell-title="{ row }"><span class="line-clamp-2 max-w-md wrap-anywhere" :title="row.title">{{ row.title || '—' }}</span></template>
-                <template #cell-department="{ row }"><span class="whitespace-nowrap">{{ row.department_label }}</span></template>
+                <template #cell-title="{ row }"><span class="max-w-md wrap-anywhere" :title="row.title">{{ row.title || '—' }}</span></template>
+                <template #cell-department="{ row }"><span class="wrap-anywhere">{{ row.department_label }}</span></template>
                 <template #cell-revision="{ row }"><span class="font-mono whitespace-nowrap">{{ row.revision }}</span></template>
                 <template #cell-status="{ row }"><StatusBadge :status="row.status" :label="t(`controlledStatus-${row.status}`)" /></template>
                 <template #cell-actions="{ row }"><UiButton variant="secondary" :disabled="loading" @click="show(row)">{{ t('rbacDetails') }}</UiButton></template>

@@ -45,6 +45,7 @@ class DocumentSearchRequest extends FormRequest
             'physical' => ['nullable', 'string', 'max:200'], 'custodian' => ['nullable', 'string', 'max:200'],
             'copy_kind' => ['nullable', Rule::in(['original', 'copy'])], 'custody_status' => ['nullable', Rule::in(['stored', 'checked_out', 'missing'])],
             'owner' => ['nullable', 'string', 'max:200'],
+            'language' => ['nullable', Rule::in(['en', 'lo'])],
             'sort' => ['nullable', Rule::in(['recent', 'oldest', 'number', 'date'])],
         ];
     }
