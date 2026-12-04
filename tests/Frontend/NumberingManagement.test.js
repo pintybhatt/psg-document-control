@@ -431,3 +431,78 @@ it('allows an explicit return to the standard series format and leaves custom de
     await editor.get('[data-language-switcher] input[value="lo"]').setValue(true);
     expect(editor.text()).toContain('ຮູບແບບຊຸດເລກມາດຕະຖານ: PREFIX/YYYY/SEQUENCE');
 });
+
+it('renders Create and Edit modals outside the Number Series card with directly visible fields and footer actions', async () => {
+    server();
+    const wrapper = await render();
+
+    await button(wrapper, en.numberingCreate).trigger('click');
+    await flushPromises();
+    const createModal = wrapper.get('[data-form-modal]');
+    expect(wrapper.get('[data-numbering-legacy]').find('[data-form-modal]').exists()).toBe(false);
+    expect(createModal.element.closest('.bg-white')).toBeNull();
+    expect(createModal.classes()).toContain('fixed');
+    expect(createModal.find('details').exists()).toBe(false);
+    for (const label of [en.masterRegister, en.numberingPurpose, en.numberingPolicy, en.numberingPrefix, en.numberingYearFormat, en.numberingPadding, en.numberingCustomFormat, en.rbacActive, en.numberingReason]) {
+        expect(control(createModal, label).exists(), label).toBe(true);
+    }
+    expect(createModal.get('[data-numbering-modal-footer]').text()).toContain(en.uiCancel);
+    expect(createModal.get('[data-numbering-modal-footer]').text()).toContain(en.numberingSave);
+    await button(createModal, en.uiCancel).trigger('click');
+    expect(wrapper.find('[data-form-modal]').exists()).toBe(false);
+
+    await button(wrapper, en.rbacEdit).trigger('click');
+    await flushPromises();
+    const editModal = wrapper.get('[data-form-modal]');
+    expect(wrapper.get('[data-numbering-legacy]').find('[data-form-modal]').exists()).toBe(false);
+    expect(editModal.element.closest('.bg-white')).toBeNull();
+    expect(editModal.find('details').exists()).toBe(false);
+    await button(editModal, en.uiCancel).trigger('click');
+    expect(wrapper.find('[data-form-modal]').exists()).toBe(false);
+});
+
+it('updates the live preview through the authoritative preview endpoint when prefix, year format, and digits change, with EN/LO translations', async () => {
+    vi.useFakeTimers();
+    try {
+        const fetch = server({ rows: [], previewNumber: 'XPPL-OUT-26-0001' });
+        const wrapper = await render();
+        await button(wrapper, en.numberingCreate).trigger('click');
+        const modal = wrapper.get('[data-form-modal]');
+
+        await control(modal, en.numberingPrefix).setValue('XPPL-OUT');
+        await control(modal, en.numberingYearFormat).setValue('year2');
+        await control(modal, en.numberingPadding).setValue('4');
+        await control(modal, en.numberingPreviewYear).setValue('2026');
+        expect(control(modal, en.numberingCustomFormat).element.checked).toBe(true);
+        expect(control(modal, en.numberingFormatPattern).element.value).toBe('{prefix}-{year2}-{sequence}');
+
+        await vi.advanceTimersByTimeAsync(250);
+        await flushPromises();
+
+        const previewCalls = fetch.mock.calls.filter(([url]) => url.endsWith('/preview'));
+        expect(previewCalls).toHaveLength(1);
+        expect(JSON.parse(previewCalls[0][1].body)).toEqual({
+            scope_type: 'site',
+            company_id: 4,
+            site_id: 7,
+            prefix: 'XPPL-OUT',
+            padding: 4,
+            year: 2026,
+            reset_policy: 'annual',
+            format: { pattern: '{prefix}-{year2}-{sequence}' },
+        });
+        expect(modal.get('[data-numbering-preview-value]').text()).toBe('XPPL-OUT-26-0001');
+        expect(modal.get('[data-numbering-preview]').text()).toContain(en.numberingLivePreviewNotice);
+
+        await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+        expect(modal.text()).toContain(lo.numberingYearFormat);
+        expect(modal.text()).toContain(lo.numberingLivePreview);
+        expect(modal.text()).toContain(lo.numberingLivePreviewNotice);
+        for (const key of ['numberingYearFormat', 'numberingYearFormat-year', 'numberingYearFormat-year2', 'numberingYearFormat-none', 'numberingYearFormatHelp', 'numberingPaddingHelp', 'numberingLivePreview', 'numberingLivePreviewNotice', 'numberingLivePreviewEmpty', 'numberingLivePreviewSavedBadge']) {
+            expect(lo[key], key).toBeTruthy();
+            expect(lo[key], key).not.toBe(en[key]);
+        }
+    } finally {
+        vi.useRealTimers();
+    }
+});
