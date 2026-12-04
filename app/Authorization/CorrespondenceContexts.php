@@ -38,6 +38,12 @@ class CorrespondenceContexts
             $companyMembership = $companyMemberships->get($site->company_id);
             $hasSiteWorkspace = $siteMembership !== null || $companyMembership !== null;
             $allDepartments = $siteMembership?->all_departments || $companyMembership?->all_departments;
+            // Template read access is site-based. Reuse the effective
+            // grants and memberships already loaded for this site.
+            $canAccessTemplates = in_array('templates.view', $granted, true)
+                && ($isSystemAdministrator || $hasSiteWorkspace
+                    || $siteMemberships->contains(fn (OrganizationMembership $membership): bool => $membership->membership_type === 'department' && $membership->department_id !== null));
+
             foreach ([null, ...$site->departments->all()] as $department) {
                 if (array_key_exists('all_departments', $filters) && empty($filters['all_departments'])
                     && $department?->id !== (isset($filters['department_id']) ? (int) $filters['department_id'] : null)) {
@@ -54,7 +60,6 @@ class CorrespondenceContexts
                 if (! $isSystemAdministrator && ! $hasSiteWorkspace) {
                     $permissions = array_values(array_diff($permissions, ['numbering.issue']));
                 }
-                $canAccessTemplates = app(TemplateCatalogue::class)->canRead($actor, $scope);
                 $contexts[] = ['key' => $site->id.':'.($department?->id ?? 'site'), 'company_id' => $site->company_id, 'site_id' => $site->id,
                     'department_id' => $department?->id, 'company' => $site->company->only(['id', 'name_en', 'name_lo']),
                     'site' => $site->only(['id', 'name_en', 'name_lo']), 'department' => $department?->only(['id', 'name_en', 'name_lo']),
