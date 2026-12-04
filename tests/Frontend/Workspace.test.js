@@ -23,6 +23,40 @@ describe('authorized shared workspace', () => {
         const nextModule = createWorkspace(1, '/contexts', 'token'); await nextModule.refresh();
         expect(nextModule.selected.value).toEqual(site(3, 9));
     });
+    it('preserves the operational department when visiting Document Templates', async () => {
+        const operationalContexts = [site(2), site(3), site(3, 9)];
+        server(operationalContexts);
+
+        const operational = createWorkspace(1, '/contexts', 'token');
+        await operational.refresh();
+
+        operational.siteKey.value = '1:3';
+        operational.unitKey.value = '3:9';
+        await nextTick();
+
+        server([
+            { ...site(2), key: 'site:2' },
+            { ...site(3), key: 'site:3' },
+        ]);
+
+        const templates = createWorkspace(1, '/template-contexts', 'token', true);
+        await templates.refresh();
+
+        expect(templates.selected.value.key).toBe('site:3');
+
+        const saved = JSON.parse(localStorage.getItem('dcms.workspace.1'));
+        expect(saved.site).toBe('1:3');
+        expect(saved.unit).toBe('3:9');
+        expect(saved.templateUnit).toBe('site:3');
+
+        server(operationalContexts);
+
+        const returned = createWorkspace(1, '/contexts', 'token');
+        await returned.refresh();
+
+        expect(returned.selected.value.key).toBe('3:9');
+    });
+
     it('discards removed memberships and untrusted permissions from remembered selections', async () => {
         localStorage.setItem('dcms.workspace.1', JSON.stringify({ site: '1:3', unit: '3:9', permissions: ['incoming.drafts.manage'] }));
         server([site(2)]);
@@ -60,6 +94,7 @@ describe('authorized shared workspace', () => {
         localStorage.setItem('dcms.workspace.1', 'broken json'); server([site(2)]);
         const workspace = createWorkspace(1, '/contexts', 'token'); await workspace.refresh();
         expect(workspace.selected.value.key).toBe('2:site');
+        expect(JSON.parse(localStorage.getItem('dcms.workspace.1')).unit).toBe('2:site');
         vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Blocked'); });
         vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Blocked'); });
         await workspace.refresh(); expect(workspace.selected.value.key).toBe('2:site');

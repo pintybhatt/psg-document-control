@@ -10,7 +10,7 @@ export function formatWorkspaceLabel(context, language) {
     return site && company && site !== company ? `${site} · ${company}` : site || company;
 }
 
-export function createWorkspace(userId, endpoint, csrfToken) {
+export function createWorkspace(userId, endpoint, csrfToken, templateWorkspace = false) {
     const contexts = ref([]);
     const siteKey = ref('');
     const unitKey = ref('');
@@ -21,7 +21,17 @@ export function createWorkspace(userId, endpoint, csrfToken) {
     const units = computed(() => contexts.value.filter(item => `${item.company_id}:${item.site_id}` === siteKey.value));
     const selected = computed(() => units.value.find(item => item.key === unitKey.value));
     function remember() {
-        try { localStorage.setItem(storageKey, JSON.stringify({ site: siteKey.value, unit: unitKey.value })); } catch { /* Persistence is optional. */ }
+        try {
+            let saved = {};
+            try {
+                saved = JSON.parse(localStorage.getItem(storageKey)) ?? {};
+            } catch { /* Recover from malformed preferences. */ }
+            localStorage.setItem(storageKey, JSON.stringify({
+                ...saved,
+                site: siteKey.value,
+                [templateWorkspace ? 'templateUnit' : 'unit']: unitKey.value,
+            }));
+        } catch { /* Persistence is optional. */ }
     }
     watch(siteKey, () => {
         if (!units.value.some(item => item.key === unitKey.value)) {
@@ -43,7 +53,7 @@ export function createWorkspace(userId, endpoint, csrfToken) {
             const linkedContext = contexts.value.find(item => item.key === requestedUnit);
             const validSite = linkedContext ?? sites.value.find(item => `${item.company_id}:${item.site_id}` === saved?.site) ?? sites.value[0];
             siteKey.value = validSite ? `${validSite.company_id}:${validSite.site_id}` : '';
-            unitKey.value = units.value.find(item => item.key === requestedUnit)?.key ?? units.value.find(item => item.key === saved?.unit)?.key ?? units.value.find(item => item.department_id === null)?.key ?? units.value[0]?.key ?? '';
+            unitKey.value = units.value.find(item => item.key === requestedUnit)?.key ?? units.value.find(item => item.key === saved?.[templateWorkspace ? 'templateUnit' : 'unit'])?.key ?? units.value.find(item => item.department_id === null)?.key ?? units.value[0]?.key ?? '';
             remember();
         } catch (failure) { siteKey.value = ''; unitKey.value = ''; error.value = failure.message; }
         finally { loading.value = false; }

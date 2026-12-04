@@ -39,7 +39,12 @@ const session = props.auth ? reactive({ ...props.auth, user: props.auth.user ? {
 function setPhoto(url) {
     if (session?.user) { session.user.photoUrl = url; }
 }
-const workspaceState = createWorkspace(props.auth?.userId ?? 'guest', props.workspace?.contexts, props.auth?.csrfToken);
+const workspaceState = createWorkspace(
+    props.auth?.userId ?? 'guest',
+    props.workspace?.contexts,
+    props.auth?.csrfToken,
+    props.page === 'document-templates',
+);
 provideWorkspace(workspaceState);
 onMounted(workspaceState.refresh);
 

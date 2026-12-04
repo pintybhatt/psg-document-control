@@ -18,6 +18,7 @@ use App\Models\OrganizationMembership;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Site;
+use App\Models\StorageEvent;
 use App\Models\User;
 use App\Models\UserRoleAssignment;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -179,6 +180,19 @@ class TemplatePreviewTest extends TestCase
         $this->getJson($this->templateUrl($scope))->assertOk()->assertJsonPath('meta.total', 0);
         $this->getJson($this->templateUrl($scope, '/'.$v1['id']))->assertNotFound();
         $this->getJson($this->templateUrl($scope, '/'.$v1['id'].'/preview'))->assertNotFound();
+
+        $this->getJson($this->templateUrl($scope, '/'.$v1['id'].'/download'))->assertNotFound();
+
+        foreach (['preview', 'download'] as $operation) {
+            $denial = StorageEvent::query()
+                ->where('actor_id', $viewer->id)
+                ->where('action', 'request.denied')
+                ->where('reason', '404')
+                ->where('after->route', 'api.v1.templates.'.$operation)
+                ->sole();
+
+            $this->assertSame((string) $v1['id'], (string) $denial->after['record']);
+        }
 
         // Publish V1, then viewer CAN preview V1 inline.
         $this->signIn($manager);
