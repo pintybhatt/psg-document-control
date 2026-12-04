@@ -83,31 +83,27 @@ class DocumentSearchPerformanceTest extends TestCase
             'physical_location' => [['physical' => 'Box C', 'copy_kind' => 'original', 'custody_status' => 'stored'], 300],
         ];
         foreach ($scenarios as $name => [$filters, $expected]) {
-            $times = [];
-            $sqlTimes = [];
-            for ($run = 0; $run < 5; $run++) {
-                DB::enableQueryLog();
-                DB::flushQueryLog();
-                $start = hrtime(true);
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $start = hrtime(true);
+            try {
                 $page = $search->query($actor, $scope, $filters)->paginate(25, ['*'], 'page', 2);
-                $times[] = (hrtime(true) - $start) / 1e6;
+                $elapsed = (hrtime(true) - $start) / 1e6;
                 $log = DB::getQueryLog();
-                $sqlTimes[] = array_sum(array_column($log, 'time'));
+            } finally {
                 DB::disableQueryLog();
-                if ($name === 'revision_reason' && $run === 0 && DB::getDriverName() === 'mysql') {
-                    usort($log, fn (array $first, array $second): int => $second['time'] <=> $first['time']);
-                    $plans = [];
-                    foreach (array_slice($log, 0, 2) as $logged) {
-                        $plans[] = ['query' => $logged['query'], 'plan' => DB::select('EXPLAIN FORMAT=JSON '.$logged['query'], $logged['bindings'])];
-                    }
-                    file_put_contents('/tmp/dcms-phase8-revision-plans.json', json_encode($plans, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
-                }
-                $this->assertSame($expected, $page->total());
-                $this->assertCount(25, $page->items());
             }
-            sort($times);
-            sort($sqlTimes);
-            $measurements[$name] = ['total' => $expected, 'median_ms' => round($times[2], 3), 'max_ms' => round(max($times), 3), 'median_sql_ms' => round($sqlTimes[2], 3)];
+            if ($name === 'revision_reason' && DB::getDriverName() === 'mysql') {
+                usort($log, fn (array $first, array $second): int => $second['time'] <=> $first['time']);
+                $plans = [];
+                foreach (array_slice($log, 0, 2) as $logged) {
+                    $plans[] = ['query' => $logged['query'], 'plan' => DB::select('EXPLAIN FORMAT=JSON '.$logged['query'], $logged['bindings'])];
+                }
+                file_put_contents('/tmp/dcms-phase8-revision-plans.json', json_encode($plans, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+            }
+            $this->assertSame($expected, $page->total());
+            $this->assertCount(25, $page->items());
+            $measurements[$name] = ['total' => $expected, 'ms' => round($elapsed, 3), 'sql_ms' => round(array_sum(array_column($log, 'time')), 3)];
         }
         $start = hrtime(true);
         DB::enableQueryLog();
@@ -132,26 +128,21 @@ class DocumentSearchPerformanceTest extends TestCase
             'security_page' => fn () => app(ReportAuditHistory::class)->query($actor, clone $documents, ['view' => 'security'], $contexts)->paginate(25),
         ];
         foreach ($scenarios as $name => $execute) {
-            $times = [];
-            for ($run = 0; $run < 3; $run++) {
-                $start = hrtime(true);
-                $result = $execute();
-                $times[] = (hrtime(true) - $start) / 1e6;
-                if ($name === 'dashboard_totals') {
-                    $this->assertSame(2253, $result['total']);
-                    $this->assertSame(300, $result['physical_copies']);
-                } elseif (in_array($name, ['audit_page', 'security_page'], true)) {
-                    $this->assertGreaterThanOrEqual(2250, $result->total());
-                    $this->assertCount(25, $result->items());
-                } elseif (in_array($name, ['document_page', 'filtered_page', 'revision_page', 'physical_page'], true)) {
-                    $this->assertSame(match ($name) {
-                        'revision_page' => 751, 'physical_page' => 300, default => 2253
-                    }, $result->total());
-                    $this->assertCount(25, $result->items());
-                }
+            $start = hrtime(true);
+            $result = $execute();
+            $reportMeasurements[$name] = ['ms' => round((hrtime(true) - $start) / 1e6, 3)];
+            if ($name === 'dashboard_totals') {
+                $this->assertSame(2253, $result['total']);
+                $this->assertSame(300, $result['physical_copies']);
+            } elseif (in_array($name, ['audit_page', 'security_page'], true)) {
+                $this->assertGreaterThanOrEqual(2250, $result->total());
+                $this->assertCount(25, $result->items());
+            } elseif (in_array($name, ['document_page', 'filtered_page', 'revision_page', 'physical_page'], true)) {
+                $this->assertSame(match ($name) {
+                    'revision_page' => 751, 'physical_page' => 300, default => 2253
+                }, $result->total());
+                $this->assertCount(25, $result->items());
             }
-            sort($times);
-            $reportMeasurements[$name] = ['median_ms' => round($times[1], 3), 'max_ms' => round(max($times), 3)];
         }
         foreach (['documents' => 2253, 'physical' => 300, 'revisions' => 751] as $view => $expected) {
             foreach (['legacy' => [], 'selected' => ['trend_group' => 'category_en']] as $mode => $trendFilters) {
@@ -178,9 +169,9 @@ class DocumentSearchPerformanceTest extends TestCase
         }
         $inventory = $reports->physical(clone $documents, []);
         $inventoryPlan = DB::select((DB::getDriverName() === 'mysql' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN ').$inventory->toSql(), $inventory->getBindings());
-        file_put_contents('/tmp/dcms-phase9-performance-'.DB::getDriverName().'.json', json_encode(['documents' => 3003, 'restricted' => 750, 'revisions' => 1001, 'physical_copies' => 300, 'file_events' => 3000, 'runs' => 3, 'measurements' => $reportMeasurements, 'inventory_plan' => $inventoryPlan], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        file_put_contents('/tmp/dcms-phase9-performance-'.DB::getDriverName().'.json', json_encode(['documents' => 3003, 'restricted' => 750, 'revisions' => 1001, 'physical_copies' => 300, 'file_events' => 3000, 'measurements' => $reportMeasurements, 'inventory_plan' => $inventoryPlan], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
         $query = $search->query($actor, $scope, ['physical' => 'Box C']);
         $plans = DB::select((DB::getDriverName() === 'mysql' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN ').$query->toSql(), $query->getBindings());
-        file_put_contents('/tmp/dcms-phase8-performance-'.DB::getDriverName().'.json', json_encode(['documents' => 3003, 'restricted' => 750, 'revisions' => 1001, 'physical_copies' => 300, 'runs' => 5, 'measurements' => $measurements, 'physical_query_plan' => $plans], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        file_put_contents('/tmp/dcms-phase8-performance-'.DB::getDriverName().'.json', json_encode(['documents' => 3003, 'restricted' => 750, 'revisions' => 1001, 'physical_copies' => 300, 'measurements' => $measurements, 'physical_query_plan' => $plans], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     }
 }

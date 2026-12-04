@@ -137,8 +137,10 @@ class SearchDocuments
             $table = match ($register) {
                 'incoming' => 'incoming_correspondences', 'outgoing' => 'outgoing_correspondences', default => 'controlled_documents'
             };
+            $visibleProfile = (clone $profiles)->where('resource_type', $register)
+                ->whereColumn('document_security_profiles.id', 'd.profile_id')->selectRaw('1');
             $query = DB::table($table.' as d')->whereIn('d.scope_id', $scopeIds)
-                ->whereIn('d.profile_id', (clone $profiles)->where('resource_type', $register)->select('id'));
+                ->whereExists($visibleProfile->toBase());
             $number = $register === 'controlled' ? 'd.document_code' : 'd.internal_number';
             $date = match ($register) {
                 'incoming' => 'd.received_date', 'outgoing' => 'd.document_date', default => 'r.effective_date'
