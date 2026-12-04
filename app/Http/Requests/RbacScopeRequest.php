@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Authorization\AccessControl;
+use App\Authorization\TemplateCatalogue;
 use App\Models\AuthorizationScope;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Validator;
@@ -58,10 +59,21 @@ class RbacScopeRequest extends FormRequest
             throw ValidationException::withMessages(['scope_type' => 'rbacInvalidScope']);
         }
 
+        $routeName = $this->route()?->getName();
+        if (in_array($routeName, ['api.v1.templates.index', 'api.v1.templates.show', 'api.v1.templates.preview', 'api.v1.templates.download'], true)) {
+            return app(TemplateCatalogue::class)->canRead($this->user(), $scope);
+        }
+        if (in_array($routeName, ['api.v1.templates.store', 'api.v1.templates.update', 'api.v1.templates.versions.store', 'api.v1.templates.retire', 'api.v1.templates.sources'], true)) {
+            return app(TemplateCatalogue::class)->canManage($this->user(), $scope);
+        }
+        if ($routeName === 'api.v1.templates.publish') {
+            return app(TemplateCatalogue::class)->canPublish($this->user(), $scope);
+        }
+
         $access = app(AccessControl::class);
 
         return $access->allows($this->user(), $permission, $scope)
-            && ($this->route()->getName() !== 'api.v1.assignments.store' || $access->allows($this->user(), 'users.view', $scope));
+            && ($routeName !== 'api.v1.assignments.store' || $access->allows($this->user(), 'users.view', $scope));
     }
 
     /** @return array<string, mixed> */

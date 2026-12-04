@@ -54,7 +54,7 @@ class CorrespondenceContexts
                 if (! $isSystemAdministrator && ! $hasSiteWorkspace) {
                     $permissions = array_values(array_diff($permissions, ['numbering.issue']));
                 }
-                $canAccessTemplates = $roles->allows($actor, 'templates.view', $scope) && ($isSystemAdministrator || $this->memberships->matches($actor, $scope));
+                $canAccessTemplates = app(TemplateCatalogue::class)->canRead($actor, $scope);
                 $contexts[] = ['key' => $site->id.':'.($department?->id ?? 'site'), 'company_id' => $site->company_id, 'site_id' => $site->id,
                     'department_id' => $department?->id, 'company' => $site->company->only(['id', 'name_en', 'name_lo']),
                     'site' => $site->only(['id', 'name_en', 'name_lo']), 'department' => $department?->only(['id', 'name_en', 'name_lo']),

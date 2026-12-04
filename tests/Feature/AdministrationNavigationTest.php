@@ -55,9 +55,9 @@ class AdministrationNavigationTest extends TestCase
         }
         $this->signIn($actor);
         $this->assertFalse(app(AccessControl::class)->canAccessAdministration($actor));
-        foreach (['dashboard', 'incoming', 'outgoing', 'controlled-documents', 'document-search', 'reports'] as $page) {
+        foreach (['dashboard', 'incoming', 'outgoing', 'controlled-documents', 'document-templates', 'document-search', 'reports'] as $page) {
             $props = $this->pageProps($this->get('/'.$page));
-            $this->assertSame(['dashboard', 'incoming', 'outgoing', 'controlled-documents', 'document-search', 'reports'], array_column($props['navigation'], 'key'));
+            $this->assertSame(['dashboard', 'incoming', 'outgoing', 'controlled-documents', 'document-templates', 'document-search', 'reports'], array_column($props['navigation'], 'key'));
             $this->assertNull($props['administration']);
         }
         $this->get('/administration')->assertForbidden()->assertDontSee('id="dcms-app"', false);

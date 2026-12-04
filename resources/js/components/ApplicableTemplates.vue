@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { createJsonClient } from '../utilities/jsonClient.js';
 import { useLocalization } from '../localization/index.js';
 import TextInput from './ui/TextInput.vue';
+import PdfPreviewDialog from './ui/PdfPreviewDialog.vue';
 
 const props = defineProps({
     endpoint: { type: String, default: '' },
@@ -19,6 +20,8 @@ const loaded = ref(false);
 const error = ref('');
 const rows = ref([]);
 const query = ref('');
+const previewTarget = ref(null);
+const pdfPreviewOpen = ref(false);
 let controller;
 
 const available = computed(() => Boolean(props.endpoint) && props.scope?.can_access_templates === true && props.scope?.company_id != null && props.scope?.site_id != null);
@@ -82,6 +85,17 @@ async function load() {
     }
 }
 
+function closePreview() {
+    pdfPreviewOpen.value = false;
+    previewTarget.value = null;
+}
+
+function openPreview(row) {
+    if (!row?.previewable || !row?.preview_url || props.disabled) { return; }
+    previewTarget.value = row;
+    pdfPreviewOpen.value = true;
+}
+
 async function toggle(event) {
     if (event.target !== event.currentTarget) { return; }
     expanded.value = event.target.open;
@@ -92,6 +106,7 @@ async function toggle(event) {
 
 watch([siteKey, available], () => {
     controller?.abort();
+    closePreview();
     rows.value = [];
     loaded.value = false;
     loading.value = false;
@@ -102,7 +117,7 @@ watch([siteKey, available], () => {
     }
 });
 
-onBeforeUnmount(() => controller?.abort());
+onBeforeUnmount(() => { closePreview(); controller?.abort(); });
 </script>
 
 <template>
@@ -122,10 +137,31 @@ onBeforeUnmount(() => controller?.abort());
                             <p class="mt-0.5 font-mono text-xs text-slate-600 wrap-anywhere">{{ versionTag(row) }}</p>
                             <p class="mt-0.5 text-xs text-slate-500 wrap-anywhere">{{ row.purpose }}</p>
                         </div>
-                        <a :href="row.download_url" :download="row.download_filename || ''" class="shrink-0 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100">{{ t('storageDownload') }}</a>
+                        <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <button
+                                v-if="row.previewable && row.preview_url"
+                                type="button"
+                                data-applicable-template-preview
+                                :disabled="disabled"
+                                class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                @click="openPreview(row)"
+                            >
+                                {{ t('storagePreview') }}
+                            </button>
+                            <a :href="row.download_url" :download="row.download_filename || ''" class="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100">{{ t('storageDownload') }}</a>
+                        </div>
                     </li>
                 </ul>
             </template>
         </div>
+        <PdfPreviewDialog
+            v-if="pdfPreviewOpen && previewTarget?.preview_url"
+            v-model="pdfPreviewOpen"
+            :url="previewTarget.preview_url"
+            :filename="previewTarget.download_filename || previewTarget.source?.original_name || 'template.pdf'"
+            :title="localizedName(previewTarget)"
+            :csrf-token="csrfToken"
+            :allow-download="false"
+        />
     </details>
 </template>

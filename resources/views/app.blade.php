@@ -16,7 +16,12 @@
     <body>
         @php
             $canAccessAdministration = auth()->check() && app(\App\Authorization\AccessControl::class)->canAccessAdministration(auth()->user());
-            $navigation = collect($pages)->filter(fn (string $path, string $key): bool => $key !== 'administration' || $canAccessAdministration)->map(fn (string $path, string $key): array => [
+            $canAccessTemplates = auth()->check() && app(\App\Authorization\TemplateCatalogue::class)->contexts(auth()->user()) !== [];
+            $navigation = collect($pages)->filter(fn (string $path, string $key): bool => match ($key) {
+                'administration' => $canAccessAdministration,
+                'document-templates' => $canAccessTemplates,
+                default => true,
+            })->map(fn (string $path, string $key): array => [
                 'key' => $key,
                 'href' => route('dcms.'.$key, [], false),
             ])->values();
@@ -26,7 +31,7 @@
             'navigation' => $navigation,
             'context' => ['company' => ['id' => null, 'name' => 'Phonesack Group'], 'site' => null],
             'initialLanguage' => session('language', auth()->user()?->preferred_language ?? 'en'),
-            'workspace' => ['contexts' => route('api.v1.incoming.contexts', [], false), 'dashboard' => route('api.v1.dashboard', [], false)],
+            'workspace' => ['contexts' => route($page === 'document-templates' ? 'api.v1.templates.contexts' : 'api.v1.incoming.contexts', [], false), 'dashboard' => route('api.v1.dashboard', [], false)],
             'auth' => [
                 'userId' => auth()->id(),
                 'user' => auth()->check() ? ['name' => auth()->user()->name, 'email' => auth()->user()->email, 'photoUrl' => auth()->user()->profilePhotoUrl()] : null,
@@ -45,6 +50,7 @@
             'controlled' => ['endpoint' => route('api.v1.controlled.index', [], false), 'contexts' => route('api.v1.controlled.contexts', [], false), 'templates' => route('api.v1.templates.index', [], false)],
             'outgoing' => ['incoming' => route('api.v1.incoming.index', [], false), 'endpoint' => route('api.v1.outgoing.index', [], false), 'contexts' => route('api.v1.outgoing.contexts', [], false), 'templates' => route('api.v1.templates.index', [], false)],
             'incoming' => ['endpoint' => route('api.v1.incoming.index', [], false), 'contexts' => route('api.v1.incoming.contexts', [], false)],
+            'templates' => ['endpoint' => route('api.v1.templates.index', [], false)],
             'administration' => $canAccessAdministration ? [
                 'organization' => route('api.v1.organization.index', ['kind' => 'companies'], false),
                 'history' => route('api.v1.administration.history', [], false),

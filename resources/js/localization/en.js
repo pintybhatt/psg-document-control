@@ -1078,6 +1078,7 @@ export default {
     incoming: 'Incoming',
     outgoing: 'Outgoing',
     'controlled-documents': 'Controlled Documents',
+    'document-templates': 'Document Templates',
     'document-search': 'Document Search',
     reports: 'Reports',
     administration: 'Administration',

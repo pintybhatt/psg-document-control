@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import ApplicableTemplates from '../../resources/js/components/ApplicableTemplates.vue';
+import PdfPreviewDialog from '../../resources/js/components/ui/PdfPreviewDialog.vue';
 import OutgoingCorrespondence from '../../resources/js/components/OutgoingCorrespondence.vue';
 import ControlledDocuments from '../../resources/js/components/ControlledDocuments.vue';
 import { createLocalization } from '../../resources/js/localization/index.js';
@@ -168,4 +169,52 @@ it('integrates optionally in Controlled Documents draft preparation without requ
 
     expect(wrapper.find('[data-applicable-templates]').exists()).toBe(true);
     expect(fetch.mock.calls.some(([url]) => url.includes('/document-templates'))).toBe(false);
+});
+
+it('supports department-scoped users with PDF preview (allowDownload=false) and download without management controls', async () => {
+    const fetch = vi.fn(async () => ok({
+        data: [
+            {
+                id: 5,
+                name_en: 'Department Memo PDF',
+                name_lo: 'ແບບບັນທຶກ PDF',
+                purpose: 'Memo',
+                version_number: 1,
+                version_label: 'V1',
+                source_type: 'direct',
+                status: 'published',
+                is_current: true,
+                is_superseded: false,
+                previewable: true,
+                preview_url: '/api/v1/document-templates/5/preview?scope_type=site&company_id=1&site_id=2',
+                download_url: '/api/v1/document-templates/5/download?scope_type=site&company_id=1&site_id=2',
+                download_filename: 'Department-Memo-PDF-V1.pdf',
+                source: { source_type: 'direct', revision: 'V1', format: 'PDF', size: 4096 },
+            },
+        ],
+        meta: { total: 1 },
+    }));
+    vi.stubGlobal('fetch', fetch);
+
+    const wrapper = mount(ApplicableTemplates, {
+        props: {
+            endpoint: '/api/v1/document-templates',
+            scope: { key: '2:12', company_id: 1, site_id: 2, department_id: 12, permissions: ['outgoing.drafts.manage', 'templates.view'], can_access_templates: true },
+            csrfToken: 'csrf',
+        },
+        global: { plugins: [createLocalization('en')], stubs: { PdfPreviewDialog: true } },
+    });
+
+    const details = wrapper.get('[data-applicable-templates]');
+    details.element.open = true;
+    await details.trigger('toggle');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Department Memo PDF');
+    await wrapper.get('[data-applicable-template-preview]').trigger('click');
+    const dialog = wrapper.findComponent(PdfPreviewDialog);
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.props('url')).toContain('/api/v1/document-templates/5/preview');
+    expect(dialog.props('allowDownload')).toBe(false);
+    expect(wrapper.get('a[download]').attributes('href')).toContain('/api/v1/document-templates/5/download');
 });

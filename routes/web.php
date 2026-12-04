@@ -31,6 +31,7 @@ use App\Http\Middleware\AuditDocumentStorageRequests;
 use App\Http\Middleware\EnsureActiveUserSession;
 use App\Http\Middleware\EnsureAdministrationAccess;
 use App\Http\Middleware\EnsureDevelopmentEnvironment;
+use App\Http\Middleware\EnsureTemplateAccess;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Route;
 
@@ -50,6 +51,7 @@ $pages = [
     'incoming' => '/incoming',
     'outgoing' => '/outgoing',
     'controlled-documents' => '/controlled-documents',
+    'document-templates' => '/document-templates',
     'document-search' => '/document-search',
     'reports' => '/reports',
     'administration' => '/administration',
@@ -59,6 +61,9 @@ foreach ($pages as $page => $path) {
     $middleware = ['auth:web', EnsureActiveUserSession::class];
     if ($page === 'administration') {
         $middleware[] = EnsureAdministrationAccess::class;
+    }
+    if ($page === 'document-templates') {
+        $middleware[] = EnsureTemplateAccess::class;
     }
     Route::view($path, 'app', ['page' => $page, 'pages' => $pages])
         ->middleware($middleware)->name('dcms.'.$page);
@@ -96,6 +101,7 @@ Route::middleware(['auth:web', EnsureActiveUserSession::class])->group(function 
         Route::get('approval-workflows/roles', [ApprovalWorkflowController::class, 'roles'])->name('approval-workflows.roles');
         Route::post('approval-workflows/{register}', [ApprovalWorkflowController::class, 'store'])->name('approval-workflows.store');
         Route::get('approval-workflows/{register}/history', [ApprovalWorkflowController::class, 'history'])->name('approval-workflows.history');
+        Route::get('document-templates/contexts', [TemplateCatalogueController::class, 'contexts'])->name('templates.contexts');
         Route::get('document-templates', [TemplateCatalogueController::class, 'index'])->name('templates.index');
         Route::get('document-templates/sources', [TemplateCatalogueController::class, 'sources'])->name('templates.sources');
         Route::post('document-templates', [TemplateCatalogueController::class, 'store'])->name('templates.store');

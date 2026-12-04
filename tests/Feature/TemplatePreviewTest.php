@@ -170,19 +170,15 @@ class TemplatePreviewTest extends TestCase
         $this->assertStringStartsWith('inline;', (string) $draftPreview->headers->get('Content-Disposition'));
         $this->assertSame($v1Bytes, $draftPreview->streamedContent());
 
-        // Ordinary viewer with templates.view ONLY cannot preview an unpublished draft.
+        // Ordinary viewer with templates.view ONLY cannot discover or preview an unpublished draft.
         $viewer = User::factory()->create();
         OrganizationMembership::factory()->for($viewer)->atSite($site)->create();
         $this->grant($viewer, $scope, ['templates.view']);
         $this->signIn($viewer);
 
-        $this->getJson($this->templateUrl($scope, '/'.$v1['id']))
-            ->assertOk()
-            ->assertJsonPath('data.previewable', false)
-            ->assertJsonMissingPath('data.preview_url');
-        $this->getJson($this->templateUrl($scope, '/'.$v1['id'].'/preview'))
-            ->assertForbidden()
-            ->assertJsonPath('message', 'rbacForbidden');
+        $this->getJson($this->templateUrl($scope))->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson($this->templateUrl($scope, '/'.$v1['id']))->assertNotFound();
+        $this->getJson($this->templateUrl($scope, '/'.$v1['id'].'/preview'))->assertNotFound();
 
         // Publish V1, then viewer CAN preview V1 inline.
         $this->signIn($manager);

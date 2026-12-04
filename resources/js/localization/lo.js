@@ -1078,6 +1078,7 @@ export default {
     incoming: 'ເອກະສານຂາເຂົ້າ',
     outgoing: 'ເອກະສານຂາອອກ',
     'controlled-documents': 'ເອກະສານຄວບຄຸມ',
+    'document-templates': 'ແບບເອກະສານ',
     'document-search': 'ຄົ້ນຫາເອກະສານ',
     reports: 'ບົດລາຍງານ',
     administration: 'ການບໍລິຫານ',

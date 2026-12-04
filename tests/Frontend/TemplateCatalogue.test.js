@@ -9,6 +9,8 @@ import lo from '../../resources/js/localization/lo.js';
 
 const scope = {
     can_access_templates: true,
+    can_manage_templates: true,
+    can_publish_templates: false,
     scope_key: 'site:7',
     scope_type: 'site',
     company_id: 4,
@@ -161,10 +163,11 @@ it('opens details in a modal without permanent reason forms, confirms retirement
     expect(wrapper.find('[data-template-open-retire]').exists()).toBe(false);
 });
 
-it('keeps a read-only viewer modal free of mutation controls', async () => {
+it('keeps a read-only viewer modal free of mutation controls and hides draft status filter', async () => {
     server();
     const wrapper = await render({ ...scope, permissions: ['templates.view'] });
     expect(wrapper.findAll('button').some(row => row.text() === en.templateCreate)).toBe(false);
+    expect(wrapper.get('#template-filter-status').findAll('option').map(option => option.element.value)).not.toContain('inactive');
     await button(wrapper, en.rbacDetails).trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-template-details-modal]').exists()).toBe(true);
@@ -204,7 +207,7 @@ it('clears confidential metadata and ignores a late response when scope changes 
 
 it.each(['en', 'lo'])('publishes via compact reason confirmation modal and displays server download link and history in %s', async language => {
     const fetch = server();
-    const wrapper = await render({ ...scope, permissions: [...scope.permissions, 'templates.publish'] }, language);
+    const wrapper = await render({ ...scope, can_publish_templates: true, permissions: [...scope.permissions, 'templates.publish'] }, language);
     const text = language === 'lo' ? lo : en;
     await button(wrapper, text.rbacDetails).trigger('click');
     await flushPromises();
@@ -245,7 +248,7 @@ it('keeps publication controls hidden without explicit publication permission', 
 
 it('retires a published entry without removing publication history or retaining a download link', async () => {
     server();
-    const wrapper = await render({ ...scope, permissions: [...scope.permissions, 'templates.publish'] });
+    const wrapper = await render({ ...scope, can_publish_templates: true, permissions: [...scope.permissions, 'templates.publish'] });
     await button(wrapper, en.rbacDetails).trigger('click');
     await flushPromises();
     await wrapper.get('[data-template-open-publish]').trigger('click');
@@ -263,7 +266,7 @@ it('retires a published entry without removing publication history or retaining 
 
 it('shows approval failures inside the publish confirmation modal without offering downloads', async () => {
     const fetch = server();
-    const wrapper = await render({ ...scope, permissions: [...scope.permissions, 'templates.publish'] });
+    const wrapper = await render({ ...scope, can_publish_templates: true, permissions: [...scope.permissions, 'templates.publish'] });
     await button(wrapper, en.rbacDetails).trigger('click');
     await flushPromises();
     await wrapper.get('[data-template-open-publish]').trigger('click');
@@ -497,7 +500,7 @@ it.each(['en', 'lo'])('supports direct file upload via FileUploadInput, draft ed
     });
     vi.stubGlobal('fetch', fetch);
 
-    const wrapper = await render({ ...scope, permissions: [...scope.permissions, 'templates.publish'] }, language);
+    const wrapper = await render({ ...scope, can_publish_templates: true, permissions: [...scope.permissions, 'templates.publish'] }, language);
 
     // 1. Add Template uses shared FileUploadInput (Browse Files -> selected file -> Clear -> reselect)
     await button(wrapper, text.templateCreate).trigger('click');

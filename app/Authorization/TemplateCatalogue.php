@@ -12,6 +12,7 @@ use App\Models\DocumentTemplateAudit;
 use App\Models\DocumentTemplateFile;
 use App\Models\DocumentTemplatePublication;
 use App\Models\DocumentType;
+use App\Models\Site;
 use App\Models\StorageEvent;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -41,15 +42,113 @@ class TemplateCatalogue
 
     public function __construct(private AccessControl $roles, private DocumentAccess $documents) {}
 
-    public function authorize(User $actor, AuthorizationScope $scope, bool $write = false): void
+    public function hasReadMembership(User $actor, AuthorizationScope $scope): bool
     {
         $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
-        abort_unless($scope->scope_type === 'site', 403, 'rbacForbidden');
-        $this->roles->authorize($actor, 'templates.view', $scope);
-        abort_unless($this->roles->isSystemAdministrator($actor) || app(MembershipAccess::class)->matches($actor, $scope), 403, 'rbacForbidden');
-        if ($write) {
-            $this->roles->authorize($actor, 'templates.manage', $scope);
+        if ($scope->scope_type !== 'site' || ! $scope->isActive()) {
+            return false;
         }
+
+        return app(MembershipAccess::class)->effectiveQuery()
+            ->where('user_id', $actor->id)
+            ->where('company_id', $scope->company_id)
+            ->where(function (Builder $query) use ($scope): void {
+                $query
+                    ->where(fn (Builder $company): Builder => $company->where('membership_type', 'company')->whereNull('site_id')->whereNull('department_id'))
+                    ->orWhere(fn (Builder $site): Builder => $site->where('membership_type', 'site')->where('site_id', $scope->site_id)->whereNull('department_id'))
+                    ->orWhere(fn (Builder $department): Builder => $department->where('membership_type', 'department')->where('site_id', $scope->site_id)->whereNotNull('department_id'));
+            })
+            ->exists();
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function contexts(User $actor): array
+    {
+        $contexts = [];
+
+        $sites = Site::query()
+            ->where('active', true)
+            ->whereHas('company', fn ($query) => $query->where('active', true))
+            ->with('company')
+            ->orderBy('company_id')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($sites as $site) {
+            $scope = AuthorizationScope::context('site', $site->company_id, $site->id);
+
+            if (! $this->canRead($actor, $scope)) {
+                continue;
+            }
+
+            $canManage = $this->canManage($actor, $scope);
+            $canPublish = $this->canPublish($actor, $scope);
+
+            $permissions = ['templates.view'];
+
+            if ($canManage) {
+                $permissions[] = 'templates.manage';
+            }
+
+            if ($canPublish) {
+                $permissions[] = 'templates.publish';
+            }
+
+            $contexts[] = [
+                'key' => $scope->scope_key,
+                'scope_key' => $scope->scope_key,
+                'department_id' => null,
+                'scope_type' => 'site',
+                'company_id' => $site->company_id,
+                'site_id' => $site->id,
+                'company' => $site->company->only(['name_en', 'name_lo']),
+                'site' => $site->only(['name_en', 'name_lo']),
+                'permissions' => $permissions,
+                'can_access_templates' => true,
+                'can_manage_templates' => $canManage,
+                'can_publish_templates' => $canPublish,
+            ];
+        }
+
+        return $contexts;
+    }
+
+    public function canRead(User $actor, AuthorizationScope $scope): bool
+    {
+        $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
+        if ($scope->scope_type !== 'site' || ! $scope->isActive()) {
+            return false;
+        }
+        if (! in_array('templates.view', $this->roles->grantedPermissions($actor, $scope), true)) {
+            return false;
+        }
+
+        return $this->roles->isSystemAdministrator($actor) || $this->hasReadMembership($actor, $scope);
+    }
+
+    public function canManage(User $actor, AuthorizationScope $scope): bool
+    {
+        $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
+        if ($scope->scope_type !== 'site' || ! $scope->isActive()) {
+            return false;
+        }
+
+        return $this->roles->allows($actor, 'templates.view', $scope)
+            && $this->roles->allows($actor, 'templates.manage', $scope)
+            && ($this->roles->isSystemAdministrator($actor) || app(MembershipAccess::class)->matches($actor, $scope));
+    }
+
+    public function canPublish(User $actor, AuthorizationScope $scope): bool
+    {
+        $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
+
+        return $this->canManage($actor, $scope)
+            && $this->roles->allows($actor, 'templates.publish', $scope);
+    }
+
+    public function authorize(User $actor, AuthorizationScope $scope, bool $write = false): void
+    {
+        abort_unless($write ? $this->canManage($actor, $scope) : $this->canRead($actor, $scope), 403, 'rbacForbidden');
     }
 
     /** @return array<string, mixed> */
@@ -163,6 +262,13 @@ class TemplateCatalogue
 
     public function visible(User $actor, AuthorizationScope $scope, DocumentTemplate $template): bool
     {
+        $publication = $template->relationLoaded('publication')
+            ? $template->publication
+            : $template->publication()->first();
+        if ($publication === null && ! $this->canManage($actor, $scope)) {
+            return false;
+        }
+
         if ($template->attachment_version_id !== null) {
             return $this->authorizedSource($actor, $scope, $template) !== null;
         }
@@ -203,10 +309,11 @@ class TemplateCatalogue
     public function attachSourceMetadata(User $actor, AuthorizationScope $scope, DocumentTemplate $template): ?array
     {
         $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
+        $canManage = $this->canManage($actor, $scope);
         $canPreviewTemplateState = $template->status === 'inactive'
-            && ($template->publication !== null || $this->roles->allows($actor, 'templates.manage', $scope));
+            && ($template->publication !== null || $canManage);
         $supersededByReplacement = $this->isSupersededByReplacement($template);
-        $pendingReplacementId = $template->catalogueStatus() === 'published' && ! $supersededByReplacement
+        $pendingReplacementId = $canManage && $template->catalogueStatus() === 'published' && ! $supersededByReplacement
             ? DocumentTemplate::query()
                 ->where('scope_id', $template->scope_id)
                 ->where('replaces_template_id', $template->id)
@@ -347,6 +454,9 @@ class TemplateCatalogue
 
         $visible = [];
         foreach ($chain as $item) {
+            if (! $this->visible($actor, $scope, $item)) {
+                continue;
+            }
             if ($item->attachment_version_id !== null) {
                 if ($this->attachSourceMetadata($actor, $scope, $item) === null) {
                     continue;
@@ -626,7 +736,7 @@ class TemplateCatalogue
                 throw ValidationException::withMessages(['template' => 'templateImmutable']);
             }
             if ($template->publication !== null) {
-                $this->roles->authorize($actor, 'templates.publish', $scope);
+                abort_unless($this->canPublish($actor, $scope), 403, 'rbacForbidden');
             }
             $template->fill(['status' => 'retired', 'retired_by' => $actor->id, 'retired_at' => now(), 'retirement_reason' => $validated['reason']]);
             $this->persist($template);
@@ -648,8 +758,7 @@ class TemplateCatalogue
                     DB::table('document_templates')->whereRaw('0 = 1')->update(['id' => DB::raw('id')]);
                 }
                 $scope = AuthorizationScope::context($scope->scope_type, $scope->company_id, $scope->site_id);
-                $this->authorize($actor, $scope, true);
-                $this->roles->authorize($actor, 'templates.publish', $scope);
+                abort_unless($this->canPublish($actor, $scope), 403, 'rbacForbidden');
                 $template = $this->find($actor, $scope, $id, true);
                 $templateId = $template->id;
                 $this->rejectUnknown($data, ['reason']);
@@ -756,7 +865,7 @@ class TemplateCatalogue
                 abort_unless($template->status === 'inactive', 404);
 
                 if ($template->publication === null) {
-                    $this->roles->authorize($actor, 'templates.manage', $scope);
+                    abort_unless($this->canManage($actor, $scope), 403, 'rbacForbidden');
                     abort_unless($template->hasFile(), 404);
                 }
 

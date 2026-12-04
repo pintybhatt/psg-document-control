@@ -34,15 +34,15 @@ const filterSearch = ref(''), filterStatus = ref('');
 const appliedFilters = reactive({ q: '', status: '' });
 const form = reactive({ name_en: '', name_lo: '', description_en: '', description_lo: '', purpose: '', attachment_version_id: '' });
 const canView = computed(() => props.scope.scope_type === 'site' && props.scope.can_access_templates !== false && props.scope.permissions.includes('templates.view'));
-const canManage = computed(() => canView.value && props.scope.permissions.includes('templates.manage'));
-const canPublish = computed(() => canManage.value && props.scope.permissions.includes('templates.publish'));
+const canManage = computed(() => canView.value && props.scope.can_manage_templates === true && props.scope.permissions.includes('templates.manage'));
+const canPublish = computed(() => canManage.value && props.scope.can_publish_templates === true && props.scope.permissions.includes('templates.publish'));
 const { sort, sortParams, resetSort, trackRequest } = useTableSort();
 const label = item => item?.[language.value === 'lo' ? 'name_lo' : 'name_en'] || item?.name_en || '';
 const scopeDisplay = computed(() => [label(props.scope.company), label(props.scope.site)].filter(Boolean).join(' / ') || props.scope.scope_key);
 const statusFilterOptions = computed(() => [
     { value: '', label: t('templateFilterAll') },
     { value: 'current', label: t('templateFilterCurrent') },
-    { value: 'inactive', label: t('templateStatus-inactive') },
+    ...(canManage.value ? [{ value: 'inactive', label: t('templateStatus-inactive') }] : []),
     { value: 'superseded', label: t('templateStatus-superseded') },
     { value: 'retired', label: t('templateStatus-retired') },
 ]);

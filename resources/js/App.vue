@@ -9,6 +9,7 @@ import LoginPage from './pages/LoginPage.vue';
 
 const UiPreviewPage = defineAsyncComponent(() => import('./pages/UiPreviewPage.vue'));
 const ControlledDocumentsPage = defineAsyncComponent(() => import('./pages/ControlledDocumentsPage.vue'));
+const DocumentTemplatesPage = defineAsyncComponent(() => import('./pages/DocumentTemplatesPage.vue'));
 const OutgoingPage = defineAsyncComponent(() => import('./pages/OutgoingPage.vue'));
 const ReportsPage = defineAsyncComponent(() => import('./pages/ReportsPage.vue'));
 const DocumentSearchPage = defineAsyncComponent(() => import('./pages/DocumentSearchPage.vue'));
@@ -24,6 +25,7 @@ const props = defineProps({
     incoming: { type: Object, default: null },
     outgoing: { type: Object, default: null },
     controlled: { type: Object, default: null },
+    templates: { type: Object, default: null },
     search: { type: Object, default: null },
     reports: { type: Object, default: null },
     workspace: { type: Object, default: null },
@@ -53,6 +55,7 @@ watchEffect(() => {
         <UiPreviewPage v-else-if="page === 'ui-preview'" />
         <AdministrationPage v-else-if="page === 'administration' && administration" :endpoints="administration" :csrf-token="session.csrfToken" />
         <ControlledDocumentsPage v-else-if="page === 'controlled-documents' && controlled" :endpoints="controlled" :csrf-token="session.csrfToken" />
+        <DocumentTemplatesPage v-else-if="page === 'document-templates' && templates" :endpoint="templates.endpoint" :csrf-token="session.csrfToken" />
         <OutgoingPage v-else-if="page === 'outgoing' && outgoing" :endpoints="outgoing" :csrf-token="session.csrfToken" />
         <IncomingPage v-else-if="page === 'incoming' && incoming" :endpoints="incoming" :csrf-token="session.csrfToken" />
         <DocumentSearchPage v-else-if="page === 'document-search' && search" :endpoint="search.endpoint" :csrf-token="session.csrfToken" />

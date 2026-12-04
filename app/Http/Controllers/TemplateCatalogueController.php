@@ -9,11 +9,20 @@ use App\Http\TableSort;
 use App\Models\DocumentTemplate;
 use App\Models\DocumentTemplateAudit;
 use App\Models\StorageEvent;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class TemplateCatalogueController extends Controller
 {
+    public function contexts(Request $request, TemplateCatalogue $catalogue): JsonResponse
+    {
+        return response()->json([
+            'data' => $catalogue->contexts($request->user()),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
     public function index(TemplateCatalogueRequest $request, TemplateCatalogue $catalogue): JsonResponse
     {
         $scope = $request->scopeContext();
@@ -24,7 +33,9 @@ class TemplateCatalogueController extends Controller
         $search = mb_strtolower(trim($request->string('q')->toString()));
         $rows = [];
         $total = 0;
-        $query = $catalogue->query($scope);
+        $canManage = $catalogue->canManage($request->user(), $scope);
+        $query = $catalogue->query($scope)
+            ->when(! $canManage, fn (Builder $builder): Builder => $builder->whereHas('publication'));
         $driver = $query->getQuery()->getConnection()->getDriverName();
         $codeSql = '(SELECT d.document_code FROM attachment_versions v JOIN document_attachments a ON a.id = v.attachment_id JOIN controlled_revisions r ON r.id = a.revision_id JOIN controlled_documents d ON d.id = r.document_id WHERE v.id = document_templates.attachment_version_id)';
         $currentPublishedSql = "EXISTS (SELECT 1 FROM document_template_publications p WHERE p.template_id = document_templates.id AND NOT EXISTS (SELECT 1 FROM document_template_publications next_p WHERE next_p.supersedes_publication_id = p.id) AND (p.template_file_id IS NOT NULL OR EXISTS (SELECT 1 FROM attachment_versions v JOIN document_attachments a ON a.id = v.attachment_id JOIN controlled_revisions r ON r.id = a.revision_id JOIN controlled_documents d ON d.id = r.document_id WHERE v.id = p.attachment_version_id AND d.status = 'current' AND d.current_revision_id = r.id)))";
@@ -36,6 +47,9 @@ class TemplateCatalogueController extends Controller
             'published_at' => '(SELECT published_at FROM document_template_publications WHERE template_id = document_templates.id)',
         ]);
         foreach ($query->orderByDesc('id')->lazy() as $template) {
+            if (! $catalogue->visible($request->user(), $scope, $template)) {
+                continue;
+            }
             if ($template->attachment_version_id !== null) {
                 $sourceMetadata = $catalogue->attachSourceMetadata($request->user(), $scope, $template);
                 if ($sourceMetadata === null) {
