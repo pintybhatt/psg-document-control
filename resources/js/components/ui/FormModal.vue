@@ -69,9 +69,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div data-form-modal class="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-slate-950/50 p-4 sm:p-6" @mousedown.self="close">
+    <div data-form-modal class="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-slate-950/50 p-4 sm:p-6" @mousedown.self="close">
         <div ref="panel" role="dialog" aria-modal="true" :aria-labelledby="titleId" :aria-busy="busy" tabindex="-1" class="my-auto flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-2xl bg-white text-slate-800 shadow-2xl ring-1 ring-slate-900/10 outline-none sm:max-h-[calc(100dvh-3rem)]" :class="widths[size]" @keydown="handleKeydown">
-            <header class="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+            <header class="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
                 <div class="min-w-0">
                     <h3 :id="titleId" class="text-lg font-semibold text-slate-900 wrap-anywhere">{{ title }}</h3>
                     <p v-if="subtitle" class="mt-1 text-sm text-slate-500 wrap-anywhere">{{ subtitle }}</p>
@@ -80,7 +80,7 @@ onBeforeUnmount(() => {
                     <Icon :icon="xIcon" aria-hidden="true" class="size-5" />
                 </button>
             </header>
-            <div class="overflow-y-auto px-6 py-5">
+            <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 py-5">
                 <slot />
             </div>
         </div>
