@@ -12,6 +12,7 @@ use App\Authorization\ManageDocumentSecurity;
 use App\Authorization\RbacMutation;
 use App\Authorization\SearchDocuments;
 use App\Http\Requests\ConfidentialityAdministrationRequest;
+use App\Http\TableSort;
 use App\Models\ConfidentialityClearance;
 use App\Models\Department;
 use App\Models\DocumentAccessGrant;
@@ -55,6 +56,13 @@ class ConfidentialityAdministrationController extends Controller
             $query->where('user_id', $request->integer('user_id'));
         }
 
+        TableSort::apply($query, $request, [
+            'account' => '(SELECT name FROM users WHERE users.id = confidentiality_clearances.user_id)',
+            'access' => 'classification',
+            'expiry' => 'expires_at',
+            'revoked' => 'revoked_at',
+        ], 'uiSortInvalid');
+
         return $this->grantsPage($query->orderByDesc('id')->paginate($request->integer('per_page', 10)), $request);
     }
 
@@ -84,8 +92,16 @@ class ConfidentialityAdministrationController extends Controller
     {
         $scope = $request->documentScope();
         $this->administration->authorize($request->user(), $scope, 'document-access.manage');
-        $page = $search->query($request->user(), $scope, $request->safe()->only(['search']))
-            ->whereIn('profile_id', DocumentSecurityProfile::query()->where('restricted', true)->select('id'))->paginate($request->integer('per_page', 10));
+        $query = $search->query($request->user(), $scope, $request->safe()->only(['search']))
+            ->whereIn('profile_id', DocumentSecurityProfile::query()->where('restricted', true)->select('id'));
+        if (TableSort::apply($query, $request, [
+            'registerLabel' => 'register',
+            'number' => "NULLIF(number, '')",
+            'title' => TableSort::localizedText('title_en', 'title_lo', $request->input('language') === 'lo'),
+        ], 'uiSortInvalid')) {
+            $query->orderBy('register')->orderBy('id');
+        }
+        $page = $query->paginate($request->integer('per_page', 10));
         $search->auditResults($request->user(), $scope, $page->getCollection()->pluck('profile_id')->all());
         $page->setCollection($page->getCollection()->map(fn (object $row): array => [
             'id' => $row->id, 'register' => $row->register, 'number' => $row->number, 'title_en' => $row->title_en, 'title_lo' => $row->title_lo,
@@ -98,7 +114,15 @@ class ConfidentialityAdministrationController extends Controller
     {
         $profile = $this->profile($request, $type, $document);
 
-        return $this->grantsPage($profile->accessGrants()->with('user')->orderByDesc('id')->paginate($request->integer('per_page', 10)), $request);
+        $query = $profile->accessGrants()->with('user')->getQuery();
+        TableSort::apply($query, $request, [
+            'account' => '(SELECT name FROM users WHERE users.id = document_access_grants.user_id)',
+            'access' => 'operation',
+            'expiry' => 'expires_at',
+            'revoked' => 'revoked_at',
+        ], 'uiSortInvalid');
+
+        return $this->grantsPage($query->orderByDesc('id')->paginate($request->integer('per_page', 10)), $request);
     }
 
     public function grantDocument(ConfidentialityAdministrationRequest $request, string $type, string $document): JsonResponse

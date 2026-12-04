@@ -8,9 +8,9 @@ use App\Authorization\DocumentScope;
 use App\Authorization\ReportAuditHistory;
 use App\Authorization\SearchDocuments;
 use App\Http\Requests\ManagementReportRequest;
+use App\Http\TableSort;
 use App\ManagementReport;
 use App\Models\DocumentType;
-use App\Models\User;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
@@ -43,7 +43,7 @@ class ManagementReportController extends Controller
         $filters = $request->validated();
         $contexts = $reports->contexts($request->user(), $filters, $this->permission($filters));
         $documents = $reports->metric($reports->documents($request->user(), $this->documentFilters($filters), $contexts), $filters['metric'] ?? '');
-        $query = $this->query($documents, $filters, $reports, $request->user(), $contexts);
+        $query = $this->query($documents, $filters, $reports, $request, $contexts);
         $page = $query->paginate($request->integer('per_page', 10));
         $language = $request->input('language', $request->user()->preferred_language);
         $rows = $page->getCollection()->map(fn (object $row): array => $this->formatRow($row, $filters, $reports, $language));
@@ -66,7 +66,7 @@ class ManagementReportController extends Controller
         $scopes = array_unique(array_map(fn (array $context): ?int => (new DocumentScope($context['company_id'], $context['site_id'], $context['department_id']))->authorizationScope()->id, $contexts));
         $types = DocumentType::query()->whereIn('scope_id', $scopes)->with(['category', 'registers'])->orderBy('name_en')->orderBy('id')->get();
 
-        return response()->json(['events' => array_map(fn (string $event): array => ['value' => $event, 'name_en' => $labels->event($event, 'en'), 'name_lo' => $labels->event($event, 'lo')], ($request->input('view') === 'security' ? ['access.allowed', 'access.denied', 'attachment.preview', 'attachment.download', 'attachment.unavailable', 'request.denied', 'role.created', 'role.updated', 'assignment.granted', 'assignment.revoked', 'clearance.granted', 'clearance.revoked', 'grant.granted', 'grant.revoked'] : ['created', 'updated', 'registered', 'number.issued', 'correct_details', 'update', 'dispatch', 'correct_dispatch', 'delivery', 'close', 'reopen', 'revision_prepared', 'released', 'approval_submitted', 'approval_approved', 'approval_rejected', 'review_completed', 'obsolete', 'superseded', 'archived', 'attachment.uploaded', 'attachment.replaced', 'attachment.preview', 'attachment.download', 'custody.checkout', 'custody.return', 'custody.transfer', 'custody.correct', 'custody.inventory'])), 'data' => $types->map(fn (DocumentType $type): array => $type->only(['id', 'category_id', 'name_en', 'name_lo']) + ['category' => $type->category->only(['id', 'name_en', 'name_lo']), 'registers' => $type->registers->pluck('register_key')])], headers: ['Cache-Control' => 'private, no-store']);
+        return response()->json(['events' => array_map(fn (string $event): array => ['value' => $event, 'name_en' => $labels->event($event, 'en'), 'name_lo' => $labels->event($event, 'lo')], ($request->input('view') === 'security' ? ['access.allowed', 'access.denied', 'attachment.preview', 'attachment.download', 'attachment.unavailable', 'request.denied', 'role.created', 'role.updated', 'assignment.granted', 'assignment.revoked', 'clearance.granted', 'clearance.revoked', 'grant.granted', 'grant.revoked'] : ['created', 'updated', 'registered', 'number.issued', 'correct_details', 'update', 'dispatch', 'correct_dispatch', 'delivery', 'close', 'reopen', 'revision_prepared', 'released', 'approval_submitted', 'approval_approved', 'approval_rejected', 'review_completed', 'review_date_adjusted', 'obsolete', 'superseded', 'archived', 'attachment.uploaded', 'attachment.replaced', 'attachment.preview', 'attachment.download', 'custody.checkout', 'custody.return', 'custody.transfer', 'custody.correct', 'custody.inventory'])), 'data' => $types->map(fn (DocumentType $type): array => $type->only(['id', 'category_id', 'name_en', 'name_lo']) + ['category' => $type->category->only(['id', 'name_en', 'name_lo']), 'registers' => $type->registers->pluck('register_key')])], headers: ['Cache-Control' => 'private, no-store']);
     }
 
     public function export(ManagementReportRequest $request, DocumentReporting $reports, ManagementReport $renderer, SearchDocuments $search): Response
@@ -74,7 +74,7 @@ class ManagementReportController extends Controller
         $filters = $request->validated();
         $contexts = $reports->contexts($request->user(), $filters, $this->permission($filters));
         $documents = $reports->metric($reports->documents($request->user(), $this->documentFilters($filters), $contexts), $filters['metric'] ?? '');
-        $query = $this->query($documents, $filters, $reports, $request->user(), $contexts);
+        $query = $this->query($documents, $filters, $reports, $request, $contexts);
         if ((clone $query)->count() > 5000) {
             throw ValidationException::withMessages(['report' => 'reportTooLarge']);
         }
@@ -91,19 +91,44 @@ class ManagementReportController extends Controller
     }
 
     /** @param array<string, mixed> $filters */
-    private function query(Builder $documents, array $filters, DocumentReporting $reports, User $actor, array $contexts): Builder
+    private function query(Builder $documents, array $filters, DocumentReporting $reports, ManagementReportRequest $request, array $contexts): Builder
     {
         if (in_array($filters['view'] ?? '', ['audit', 'security'], true)) {
-            return $this->audits->query($actor, $documents, $filters, $contexts);
+            $query = $this->audits->query($request->user(), $documents, $filters, $contexts);
+            TableSort::apply($query, $request, [], 'reportValidation');
+
+            return $query;
         }
         $query = match ($filters['view'] ?? 'documents') {
             'physical' => DB::query()->fromSub($reports->physical($documents, $filters), 'physical'),
             'revisions' => $reports->revisions($documents, $filters),
             default => clone $documents,
         };
-        match ($filters['sort'] ?? 'recent') {
-            'number' => $query->orderBy('number'), 'date' => $query->orderByDesc('document_date'), 'oldest' => $query->orderBy('created_at'), default => $query->orderByDesc('created_at'),
+        $view = $filters['view'] ?? 'documents';
+        $lao = $request->input('language') === 'lo';
+        $fields = ['number' => TableSort::identifier("NULLIF(number, '')", $query->getConnection()->getDriverName()), 'title' => $view === 'revisions'
+            ? TableSort::localizedText('revision_title_en', 'revision_title_lo', $lao)
+            : TableSort::localizedText('title_en', 'title_lo', $lao)];
+        $fields += match ($view) {
+            'physical' => [
+                'identifier' => "NULLIF(identifier, '')", 'custody' => ['kind', 'custody_status'],
+                'location' => ['room', 'cabinet', 'shelf', 'box'], 'custodian' => "NULLIF(custodian, '')",
+                'expected_return_date' => 'expected_return_date',
+            ],
+            'revisions' => [
+                'revision_identifier' => 'revision_number', 'revision_status' => TableSort::documentStatus('revision_status'),
+                'revision_owner' => "NULLIF(revision_owner, '')", 'revision_review_date' => 'revision_review_date',
+            ],
+            default => [
+                'register' => 'register', 'document_date' => 'document_date',
+                'status' => TableSort::documentStatus('status'), 'review_date' => 'review_date',
+            ],
         };
+        if (! TableSort::apply($query, $request, $fields, 'reportValidation')) {
+            match ($filters['sort'] ?? 'recent') {
+                'number' => $query->orderBy('number'), 'date' => $query->orderByDesc('document_date'), 'oldest' => $query->orderBy('created_at'), default => $query->orderByDesc('created_at'),
+            };
+        }
         $query->orderBy('register')->orderBy('id');
         if (($filters['view'] ?? '') === 'physical') {
             $query->orderBy('copy_id');

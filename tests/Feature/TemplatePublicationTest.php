@@ -108,6 +108,7 @@ class TemplatePublicationTest extends TestCase
         $this->postJson($this->catalogueUrl($record, $entry, '/publish'), ['reason' => 'Duplicate'])->assertUnprocessable();
         $response = $this->get($this->catalogueUrl($record, $entry, '/download'))->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')->assertHeader('X-Content-Type-Options', 'nosniff')->assertHeader('Cache-Control', 'no-store, private');
         $this->assertSame($bytes, $response->streamedContent());
+        $this->assertStringContainsString('R00.docx', (string) $response->headers->get('Content-Disposition'));
         $this->assertDatabaseHas('storage_events', ['action' => 'attachment.download', 'subject_id' => $entry->attachment_version_id, 'actor_id' => $author->id]);
         $this->getJson($this->catalogueUrl($record, $entry))->assertOk()->assertJsonCount(3, 'history')->assertJsonPath('history.1.action', 'published')->assertJsonPath('history.2.action', 'downloaded');
         $this->assertSame($before, $record->fresh()->getAttributes());
@@ -229,9 +230,21 @@ class TemplatePublicationTest extends TestCase
         } else {
             $actor->memberships()->sole()->update(['active' => false]);
         }
-        $this->getJson($this->catalogueUrl($record, $entry, '/download'))->assertStatus($boundary === 'membership' ? 403 : 404);
-        $this->postJson($this->catalogueUrl($record, $entry, '/publish'), ['reason' => 'No bypass'])->assertStatus($boundary === 'membership' ? 403 : 404);
-        $this->getJson($this->catalogueUrl($record, $entry))->assertStatus($boundary === 'membership' ? 403 : 404);
+        if ($boundary === 'membership') {
+            $scope = AuthorizationScope::context(
+                'site',
+                $record->profile->company_id,
+                $record->profile->site_id,
+            )->persist();
+
+            $this->getJson($this->scopedUrl('document-templates', $scope))
+                ->assertOk()
+                ->assertJsonPath('meta.total', 0);
+        }
+
+        $this->getJson($this->catalogueUrl($record, $entry, '/download'))->assertNotFound();
+        $this->postJson($this->catalogueUrl($record, $entry, '/publish'), ['reason' => 'No bypass'])->assertNotFound();
+        $this->getJson($this->catalogueUrl($record, $entry))->assertNotFound();
     }
 
     #[TestWith(['publication'])]
@@ -277,5 +290,111 @@ class TemplatePublicationTest extends TestCase
         } else {
             DB::statement((DB::getDriverName() === 'sqlite' ? 'INSERT OR REPLACE' : 'REPLACE').' INTO document_template_publications SELECT * FROM document_template_publications');
         }
+    }
+
+    public function test_excel_and_pdf_templates_can_be_published_and_downloaded_with_standardized_names_and_superseded_status_tracking(): void
+    {
+        [$record, $author, , $firstEntry] = $this->candidate();
+        $scope = $record->profile->documentScope()->authorizationScope();
+        $this->postJson($this->catalogueUrl($record, $firstEntry, '/publish'), ['reason' => 'Publish R00'])->assertOk()
+            ->assertJsonPath('data.is_current', true)
+            ->assertJsonPath('data.is_superseded', false);
+
+        // Create and release R01 with both an Excel and a PDF template file.
+        $manager = app(ManageControlledDocuments::class);
+        $record = $manager->revise($author, $record->profile->documentScope(), (string) $record->id, [
+            'lock_version' => $record->fresh()->lock_version,
+            'revision_reason' => 'Template format update',
+            'change_description' => 'Publish Excel and PDF static templates',
+        ]);
+        $r01 = $record->revisions()->whereNull('released_at')->sole();
+
+        $xlsxPath = tempnam(sys_get_temp_dir(), 'pub-xlsx-');
+        try {
+            $zip = new ZipArchive;
+            $zip->open($xlsxPath, ZipArchive::OVERWRITE);
+            $zip->addFromString('[Content_Types].xml', '<?xml version="1.0"?><Types/>');
+            $zip->addFromString('xl/workbook.xml', '<?xml version="1.0"?><workbook/>');
+            $zip->close();
+            $xlsxBytes = file_get_contents($xlsxPath);
+        } finally {
+            unlink($xlsxPath);
+        }
+
+        $xlsxAttachment = app(ManageAttachments::class)->upload($author, $record->profile->documentScope(), 'controlled', (string) $record->id, $r01->id, UploadedFile::fake()->createWithContent('budget-sheet.xlsx', $xlsxBytes), 'Excel template');
+        $pdfAttachment = app(ManageAttachments::class)->upload($author, $record->profile->documentScope(), 'controlled', (string) $record->id, $r01->id, $this->pdf('checklist.pdf'), 'PDF template');
+        $xlsxVersion = $xlsxAttachment->versions()->sole();
+        $pdfVersion = $pdfAttachment->versions()->sole();
+
+        // Approve R01 via the existing workflow.
+        $approver = User::query()->findOrFail(DB::table('controlled_revision_approvals')->where('decision', 'approved')->value('actor_id'));
+        foreach ([$author, $approver] as $index => $actor) {
+            $state = app(DocumentApprovals::class)->state($actor, $record->fresh(), $r01->fresh());
+            $record = $manager->recordApproval($actor, $record->profile->documentScope(), (string) $record->id, (string) $r01->id, [
+                'decision' => $index === 0 ? 'submitted' : 'approved',
+                'lock_version' => $state['lock_version'],
+                'content_hash' => $state['content_hash'],
+                'expected_event_id' => $state['expected_event_id'],
+            ]);
+        }
+        $record = $manager->release($author, $record->profile->documentScope(), (string) $record->id, [
+            'lock_version' => $record->fresh()->lock_version,
+            'revision_id' => $r01->id,
+            'reason' => 'Release R01 templates',
+        ]);
+
+        // R00 template is now flagged as superseded; current filter excludes it and superseded filter finds it.
+        $this->getJson($this->catalogueUrl($record, $firstEntry))->assertOk()
+            ->assertJsonPath('data.status', 'published')
+            ->assertJsonPath('data.is_current', false)
+            ->assertJsonPath('data.is_superseded', true);
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&status=current')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&status=superseded')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $firstEntry->id);
+
+        // Create and publish Excel and PDF R01 templates.
+        $xlsxEntry = app(TemplateCatalogue::class)->create($author, $scope, ['name_en' => 'Budget Excel Template', 'name_lo' => 'ແບບງົບປະມານ', 'purpose' => 'Budget', 'attachment_version_id' => $xlsxVersion->id]);
+        $pdfEntry = app(TemplateCatalogue::class)->create($author, $scope, ['name_en' => 'Checklist PDF Template', 'name_lo' => 'ແບບກວດສອບ', 'purpose' => 'Checklist', 'attachment_version_id' => $pdfVersion->id]);
+
+        $this->postJson($this->catalogueUrl($record, $xlsxEntry, '/publish'), ['reason' => 'Publish R01 Excel'])->assertOk()
+            ->assertJsonPath('data.is_current', true)
+            ->assertJsonPath('data.source.format', 'XLSX');
+        $this->postJson($this->catalogueUrl($record, $pdfEntry, '/publish'), ['reason' => 'Publish R01 PDF'])->assertOk()
+            ->assertJsonPath('data.is_current', true)
+            ->assertJsonPath('data.source.format', 'PDF');
+
+        $expectedPrefix = str_replace('/', '-', $record->document_code).'-R01';
+        $attachmentIds = DB::table('document_attachments')
+            ->where('revision_id', $r01->id)
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->pluck('id')
+            ->values();
+        $xlsxPosition = str_pad((string) ($attachmentIds->search($xlsxAttachment->id, true) + 1), 2, '0', STR_PAD_LEFT);
+        $pdfPosition = str_pad((string) ($attachmentIds->search($pdfAttachment->id, true) + 1), 2, '0', STR_PAD_LEFT);
+        $xlsxDownload = $this->get($this->catalogueUrl($record, $xlsxEntry, '/download'))->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $this->assertSame($xlsxBytes, $xlsxDownload->streamedContent());
+        $this->assertStringContainsString($expectedPrefix.'-'.$xlsxPosition.'-budget-sheet.xlsx', (string) $xlsxDownload->headers->get('Content-Disposition'));
+
+        $pdfDownload = $this->get($this->catalogueUrl($record, $pdfEntry, '/download'))->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringContainsString($expectedPrefix.'-'.$pdfPosition.'-checklist.pdf', (string) $pdfDownload->headers->get('Content-Disposition'));
+
+        $migration = require database_path('migrations/2026_12_03_131500_expand_template_catalogue_supported_formats.php');
+        try {
+            $migration->down();
+            $this->fail('Rollback must refuse existing non-DOCX template sources.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Cannot roll back template formats while non-DOCX template sources exist.', $exception->getMessage());
+        }
+
+        $this->assertDatabaseHas('document_template_publications', ['template_id' => $xlsxEntry->id]);
+        $this->assertDatabaseHas('document_template_publications', ['template_id' => $pdfEntry->id]);
+
+        // Current filter returns only the two R01 current templates, never the superseded R00 template.
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&status=current')->assertOk()->assertJsonPath('meta.total', 2);
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&status=current&q=Budget')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $xlsxEntry->id);
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&sort_by=code&sort_direction=asc')->assertOk()->assertJsonPath('meta.total', 3);
+        $this->getJson($this->scopedUrl('document-templates', $scope).'&sort_by=published_at&sort_direction=desc')->assertOk()->assertJsonPath('meta.total', 3);
     }
 }

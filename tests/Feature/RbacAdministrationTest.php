@@ -23,7 +23,7 @@ class RbacAdministrationTest extends TestCase
         return $this->scopeData($scope) + ['code' => 'EXAMPLE_ROLE', 'name_en' => 'Example role', 'name_lo' => 'ບົດບາດຕົວຢ່າງ', 'description' => 'Example configuration', 'active' => true, 'permission_keys' => $keys];
     }
 
-    public function test_template_capability_requires_exact_site_membership_even_for_system_administrators(): void
+    public function test_system_administrator_can_access_site_templates_without_membership(): void
     {
         $this->definitions();
         $actor = User::factory()->create();
@@ -37,8 +37,8 @@ class RbacAdministrationTest extends TestCase
         $contexts = $this->getJson('/api/v1/authorization/contexts?administration=1')->assertOk()->json('data');
         $context = collect($contexts)->firstWhere('scope_key', $scope->scope_key);
         $this->assertContains('templates.view', $context['permissions']);
-        $this->assertFalse($context['can_access_templates']);
-        $this->getJson($this->scopedUrl('document-templates', $scope))->assertForbidden();
+        $this->assertTrue($context['can_access_templates']);
+        $this->getJson($this->scopedUrl('document-templates', $scope))->assertOk();
         $this->getJson($this->scopedUrl('roles', $scope))->assertOk();
 
         OrganizationMembership::factory()->for($actor)->atSite($site)->create();

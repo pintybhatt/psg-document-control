@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Authorization\AttachmentFiles;
+use App\Authorization\DocumentFilename;
 use App\Authorization\DocumentOperation;
 use App\Authorization\DocumentStorageTarget;
 use App\Authorization\ManageAttachments;
@@ -19,12 +20,21 @@ class DocumentStorageController extends Controller
 {
     public function index(DocumentStorageRequest $request, DocumentStorageTarget $targets): JsonResponse
     {
-        $record = $targets->find($request->user(), $request->documentScope(), $request->route('type'), $request->route('record'));
+        $type = $request->route('type');
+        $record = $targets->find($request->user(), $request->documentScope(), $type, $request->route('record'));
         $revisionId = $request->filled('revision_id') ? $request->integer('revision_id') : null;
         $revision = $targets->revision($record, $revisionId);
         $rows = DocumentAttachment::query()->where('profile_id', $record->profile_id)->where('revision_id', $revisionId)->with('versions')->orderBy('created_at')->orderBy('id')->get();
+        $count = $rows->count();
+        $resources = $rows->values()->map(fn (DocumentAttachment $attachment, int $index): AttachmentResource => (new AttachmentResource($attachment))->withDocumentContext($record, $revision, $index + 1, $count));
 
-        return response()->json(['data' => AttachmentResource::collection($rows), 'capabilities' => ['preview' => $targets->canContent($request->user(), $record, DocumentOperation::Preview), 'download' => $targets->canContent($request->user(), $record, DocumentOperation::Download)], 'writable' => $revision === null || ($revision->released_at === null && in_array($record->status, ['draft', 'current'], true)), 'max_upload_kb' => config('document_storage.max_upload_kb')]);
+        return response()->json([
+            'data' => $resources,
+            'filing' => DocumentFilename::filingSummary($record, $type, $revision),
+            'capabilities' => ['preview' => $targets->canContent($request->user(), $record, DocumentOperation::Preview), 'download' => $targets->canContent($request->user(), $record, DocumentOperation::Download)],
+            'writable' => $revision === null || ($revision->released_at === null && in_array($record->status, ['draft', 'current'], true)),
+            'max_upload_kb' => config('document_storage.max_upload_kb'),
+        ]);
     }
 
     public function store(DocumentStorageRequest $request, ManageAttachments $attachments): AttachmentResource
@@ -49,10 +59,12 @@ class DocumentStorageController extends Controller
         $record = $targets->find($request->user(), $request->documentScope(), $request->route('type'), $request->route('record'));
         $targets->content($request->user(), $record, $operation);
         $revisionId = $request->filled('revision_id') ? $request->integer('revision_id') : null;
-        $targets->revision($record, $revisionId);
+        $revision = $targets->revision($record, $revisionId);
         $version = AttachmentVersion::query()->whereIn('attachment_id', DocumentAttachment::query()->where('profile_id', $record->profile_id)->where('revision_id', $revisionId)->select('id'))->findOrFail($request->route('version'));
         $preview = $operation === DocumentOperation::Preview;
         abort_if($preview && ! in_array($version->mime_type, ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'], true), 415, 'storageDownloadOnly');
+        $position = DocumentFilename::attachmentPosition($record, $revisionId, $version);
+        $downloadName = DocumentFilename::forAttachment($record, $version, $revision, $position['index'], $position['count'], $position['latest_version']);
         try {
             $stream = $files->verifiedStream($version);
         } catch (Throwable $failure) {
@@ -70,6 +82,6 @@ class DocumentStorageController extends Controller
             throw $failure;
         }
 
-        return $files->contentResponse($version, $stream, $preview);
+        return $files->contentResponse($version, $stream, $preview, $downloadName);
     }
 }

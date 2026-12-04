@@ -3,12 +3,16 @@
 namespace Tests\Feature;
 
 use App\Authorization\DeveloperMasterData;
+use App\Authorization\DocumentScope;
 use App\Authorization\ManageAttachments;
+use App\Authorization\ManageOutgoingCorrespondence;
 use App\Models\AuthorizationScope;
 use App\Models\Company;
+use App\Models\Department;
 use App\Models\DocumentType;
 use App\Models\IssuedDocumentNumber;
 use App\Models\NumberingSeries;
+use App\Models\OrganizationMembership;
 use App\Models\Site;
 use App\Models\User;
 use Illuminate\Database\Events\QueryExecuted;
@@ -290,6 +294,93 @@ class DeveloperMasterDataTest extends TestCase
         foreach (['numbering_counters', 'issued_document_numbers', 'xppl_numbering_counters', 'xppl_numbering_allocations', 'xppl_numbering_mappings'] as $table) {
             $this->assertDatabaseCount($table, 0);
         }
+
+        $this->definitions();
+        $this->travelTo(now()->setDate(2026, 10, 26));
+        $site = Site::query()->sole();
+        $department = Department::query()->where('code', 'ADM')->sole();
+        $scope = new DocumentScope($site->company_id, $site->id, $department->id);
+        OrganizationMembership::factory()->for($actor)->atSite($site)->create();
+        OrganizationMembership::factory()->for($actor)->inDepartment($department)->create();
+        $this->grant($actor, $scope->authorizationScope(), ['outgoing.drafts.manage', 'outgoing.register', 'documents.metadata.view', 'numbering.issue']);
+        $outgoing = app(ManageOutgoingCorrespondence::class);
+        $draft = $outgoing->save($actor, $scope, [
+            'type_id' => DocumentType::query()->where('code', 'LOT')->sole()->id,
+            'classification' => 'normal', 'subject' => 'Outgoing letter', 'signatory_name' => 'Signatory',
+            'document_date' => '2026-10-26', 'priority' => 'normal', 'recipients' => [['kind' => 'primary', 'organization' => 'Recipient']],
+        ]);
+        $registered = $outgoing->register($actor, $scope, (string) $draft->id);
+        $this->assertSame('XPPL-OUT-2026-0001', $registered->internal_number);
+        $this->assertSame('XPPL-OUT-26-0001', $registered->official_number);
+    }
+
+    #[TestWith(['format', null])]
+    #[TestWith(['format', ['pattern' => 'XPPL-OUT-{year}-{sequence}']])]
+    #[TestWith(['padding', 6])]
+    #[TestWith(['reset_policy', 'continuous'])]
+    #[TestWith(['active', false])]
+    public function test_outgoing_policy_rejects_incompatible_supplied_official_series(string $field, mixed $value): void
+    {
+        $actor = User::factory()->create();
+        $data = json_decode(file_get_contents(database_path('master-data/xppl-master.json')), true, flags: JSON_THROW_ON_ERROR);
+        $index = array_search('official_outgoing', array_column($data['numbering'], 'purpose'), true);
+        $data['numbering'][$index][$field] = $value;
+
+        try {
+            $this->master()->import($data, $actor, false);
+            $this->fail('An incompatible official series must prevent import.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('numbering.'.$index, $exception->errors());
+            $this->assertDatabaseCount('companies', 0);
+            $this->assertDatabaseCount('numbering_series', 0);
+            $this->assertDatabaseCount('xppl_correspondence_policies', 0);
+        }
+    }
+
+    public function test_corrected_snapshot_reports_a_conflict_with_a_preexisting_legacy_series(): void
+    {
+        $actor = User::factory()->create();
+        $data = json_decode(file_get_contents(database_path('master-data/xppl-master.json')), true, flags: JSON_THROW_ON_ERROR);
+        $index = array_search('official_outgoing', array_column($data['numbering'], 'purpose'), true);
+        $legacy = $data;
+        $legacy['policies'] = ['controlled', 'incoming'];
+        $legacy['numbering'][$index]['format'] = null;
+        $this->master()->import($legacy, $actor, false);
+
+        $plan = $this->master()->import($data, $actor, true);
+        $this->assertContains(['kind' => 'numbering', 'key' => 'site:XPPL/outgoing/official_outgoing', 'action' => 'conflict',
+            'reason' => 'Numbering configuration or reserved prefix differs'], $plan);
+        try {
+            $this->master()->import($data, $actor, false);
+            $this->fail('An existing series conflict must prevent import.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Conflicts found; run --dry-run. Nothing imported.', $exception->getMessage());
+            $series = NumberingSeries::query()->where('purpose', 'official_outgoing')->sole();
+            $this->assertNull($series->configurations()->sole()->format);
+            $this->assertDatabaseMissing('xppl_correspondence_policies', ['register_kind' => 'outgoing']);
+        }
+    }
+
+    public function test_optional_category_retention_round_trips_without_legacy_import_overwriting_it(): void
+    {
+        $actor = User::factory()->create();
+        $legacy = $this->package();
+        $configured = $legacy;
+        $policy = ['retention_policy' => 'fixed', 'retention_years' => 3, 'retention_basis' => 'registration_date'];
+        $configured['categories'][0] += $policy;
+        $this->master()->import($configured, $actor, false);
+
+        $exported = $this->master()->export('XPPL');
+        foreach ($policy as $field => $value) {
+            $this->assertSame($value, $exported['categories'][0][$field]);
+        }
+        $this->assertSame(['skip'], array_unique(array_column($this->master()->import($exported, null, false), 'action')));
+        $this->assertSame(['skip'], array_unique(array_column($this->master()->import($legacy, null, false), 'action')));
+        $this->assertSame($exported, $this->master()->export('XPPL'));
+
+        $configured['categories'][0]['retention_years'] = 0;
+        $this->expectException(ValidationException::class);
+        $this->master()->import($configured, $actor, false);
     }
 
     public function test_commands_dry_run_import_and_export_and_refuse_other_environments(): void

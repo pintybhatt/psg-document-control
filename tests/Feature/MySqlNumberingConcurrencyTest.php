@@ -274,7 +274,9 @@ class MySqlNumberingConcurrencyTest extends TestCase
         // Later user columns (e.g. profile_photo_path) are rolled back too; compare only the phase-two columns.
         $phaseTwoActorAttributes = array_intersect_key($actorAttributes, array_flip(Schema::getColumnListing('users')));
         $this->assertSame($phaseTwoActorAttributes, $actor->refresh()->getAttributes());
-        $this->assertSame($membershipAttributes, OrganizationMembership::query()->sole()->getAttributes());
+        // Later membership columns are also removed by the phase-two rollback.
+        $phaseTwoMembershipAttributes = array_intersect_key($membershipAttributes, array_flip(Schema::getColumnListing('organization_memberships')));
+        $this->assertSame($phaseTwoMembershipAttributes, OrganizationMembership::query()->sole()->getAttributes());
         $this->artisan('migrate', ['--force' => true, '--no-interaction' => true])->assertExitCode(0);
         $this->assertSame($appliedMigrations, DB::table('migrations')->orderBy('migration')->pluck('migration')->all());
         $this->assertTrue(Schema::hasTable('numbering_series'));

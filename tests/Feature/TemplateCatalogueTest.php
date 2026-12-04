@@ -108,6 +108,8 @@ class TemplateCatalogueTest extends TestCase
         $this->assertNull($entry['attachment_version_id']);
         $this->assertArrayNotHasKey('download_url', $entry);
         $this->getJson($this->catalogueUrl($scope))->assertOk()->assertJsonPath('publication_enabled', true)->assertJsonPath('meta.total', 1);
+        $this->getJson($this->catalogueUrl($scope).'&sort_by=state&sort_direction=asc')
+            ->assertOk()->assertJsonPath('data.0.id', $entry['id']);
         $this->assertDatabaseHas('document_template_audits', ['template_id' => $entry['id'], 'actor_id' => $actor->id, 'action' => 'created']);
         $this->assertDatabaseCount('numbering_counters', 0);
     }
@@ -149,7 +151,7 @@ class TemplateCatalogueTest extends TestCase
         $this->getJson($this->catalogueUrl($scope, '/'.$entry['id']))->assertNotFound();
     }
 
-    public function test_unreleased_non_docx_and_missing_sources_are_not_eligible(): void
+    public function test_unreleased_non_template_formats_and_missing_sources_are_not_eligible(): void
     {
         [$record, $actor] = $this->catalogueFixture();
         [$version] = $this->source($record, $actor, false);
@@ -158,11 +160,54 @@ class TemplateCatalogueTest extends TestCase
         $this->getJson($this->catalogueUrl($scope, '/sources').'&q=synthetic')->assertOk()->assertJsonCount(0, 'data');
         $this->postJson('/api/v1/document-templates', $this->scopeData($scope) + $this->data('00000000-0000-4000-8000-000000000000'))->assertNotFound();
         $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $record->revisions()->sole()->id]), ['file' => UploadedFile::fake()->createWithContent('synthetic.dotx', 'not supported'), 'reason' => 'Unsupported extension'])->assertUnprocessable();
-        $pdf = $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $record->revisions()->sole()->id]), ['file' => $this->pdf('synthetic.pdf'), 'reason' => 'Non editable source'])->assertCreated()->json('data.versions.0.id');
+        $png = $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $record->revisions()->sole()->id]), ['file' => UploadedFile::fake()->image('synthetic.png', 20, 20), 'reason' => 'Image attachment'])->assertCreated()->json('data.versions.0.id');
+        $dxf = $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $record->revisions()->sole()->id]), ['file' => UploadedFile::fake()->createWithContent('synthetic.dxf', "0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF"), 'reason' => 'Drawing attachment'])->assertCreated()->json('data.versions.0.id');
         $this->releaseSource($record, $actor);
-        $this->postJson('/api/v1/document-templates', $this->scopeData($scope) + $this->data($pdf))->assertNotFound();
-        $this->getJson($this->catalogueUrl($scope, '/sources').'&q=synthetic.pdf')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/v1/document-templates', $this->scopeData($scope) + $this->data($png))->assertNotFound();
+        $this->postJson('/api/v1/document-templates', $this->scopeData($scope) + $this->data($dxf))->assertNotFound();
+        $this->getJson($this->catalogueUrl($scope, '/sources').'&q=synthetic.png')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($this->catalogueUrl($scope, '/sources').'&q=synthetic.dxf')->assertOk()->assertJsonCount(0, 'data');
         $this->assertDatabaseCount('document_templates', 0);
+    }
+
+    public function test_released_word_excel_and_pdf_sources_are_eligible_and_expose_metadata(): void
+    {
+        [$record, $actor] = $this->catalogueFixture();
+        $scope = $this->scope($record);
+        $revision = $record->revisions()->sole();
+
+        $xlsxPath = tempnam(sys_get_temp_dir(), 'template-xlsx-');
+        try {
+            $zip = new ZipArchive;
+            $zip->open($xlsxPath, ZipArchive::OVERWRITE);
+            $zip->addFromString('[Content_Types].xml', '<?xml version="1.0"?><Types/>');
+            $zip->addFromString('xl/workbook.xml', '<?xml version="1.0"?><workbook/>');
+            $zip->close();
+            $xlsxBytes = file_get_contents($xlsxPath);
+        } finally {
+            unlink($xlsxPath);
+        }
+
+        $xlsxVersion = $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $revision->id]), ['file' => UploadedFile::fake()->createWithContent('register-form.xlsx', $xlsxBytes), 'reason' => 'Excel template'])->assertCreated()->json('data.versions.0.id');
+        $pdfVersion = $this->postJson($this->url($record, type: 'controlled', extra: ['revision_id' => $revision->id]), ['file' => $this->pdf('static-form.pdf'), 'reason' => 'PDF template'])->assertCreated()->json('data.versions.0.id');
+        $this->releaseSource($record, $actor);
+        $record->refresh();
+
+        $sources = $this->getJson($this->catalogueUrl($scope, '/sources').'&q=form')->assertOk()->json('data');
+        $this->assertCount(2, $sources);
+        $this->assertEqualsCanonicalizing(['XLSX', 'PDF'], array_column($sources, 'format'));
+
+        $xlsxEntry = $this->createEntry($scope, $xlsxVersion);
+        $pdfEntry = $this->createEntry($scope, $pdfVersion);
+
+        $this->assertSame('XLSX', $xlsxEntry['source']['format']);
+        $this->assertSame($record->document_code, $xlsxEntry['source']['document_code']);
+        $this->assertSame('R00', $xlsxEntry['source']['revision']);
+        $this->assertTrue($xlsxEntry['source']['is_current_source']);
+        $this->assertSame('PDF', $pdfEntry['source']['format']);
+        $this->assertSame('static-form.pdf', $pdfEntry['source']['original_name']);
+        $this->assertNotNull($pdfEntry['source']['document_type']);
+        $this->assertNotNull($pdfEntry['source']['document_category']);
     }
 
     #[TestWith([false])]
@@ -178,7 +223,7 @@ class TemplateCatalogueTest extends TestCase
         $this->postJson($this->catalogueUrl($scope, '/'.$entry['id'].'/retire'), $this->scopeData($scope) + ['reason' => 'Candidate withdrawn'])->assertOk()->assertJsonPath('data.status', 'retired')->assertJsonPath('data.retired_by', $actor->id);
         $this->getJson($url)->assertOk()->assertJsonPath('publication_enabled', true)->assertJsonCount(2, 'history')->assertJsonPath('history.0.snapshot.status', 'inactive')->assertJsonPath('history.1.action', 'retired');
         $this->postJson($this->catalogueUrl($scope, '/'.$entry['id'].'/retire'), $this->scopeData($scope) + ['reason' => 'Again'])->assertUnprocessable();
-        $this->patchJson($url, ['attachment_version_id' => null])->assertStatus(405);
+        $this->patchJson($url, ['attachment_version_id' => null])->assertUnprocessable();
         $this->deleteJson($url)->assertStatus(405);
     }
 
@@ -291,9 +336,11 @@ class TemplateCatalogueTest extends TestCase
     public function test_model_binding_is_immutable_and_catalogue_posts_require_csrf(): void
     {
         [$record] = $this->catalogueFixture();
-        $entry = $this->createEntry($this->scope($record));
+        $scope = $this->scope($record);
+        $entry = $this->createEntry($scope);
+        $this->postJson($this->catalogueUrl($scope, '/'.$entry['id'].'/retire'), $this->scopeData($scope) + ['reason' => 'Retire before immutability check'])->assertOk();
         $this->app['env'] = 'local';
-        $this->postJson('/api/v1/document-templates', $this->scopeData($this->scope($record)) + $this->data())->assertStatus(419);
+        $this->postJson('/api/v1/document-templates', $this->scopeData($scope) + $this->data())->assertStatus(419);
         $this->expectException(ValidationException::class);
         DocumentTemplate::findOrFail($entry['id'])->update(['name_en' => 'Rewritten']);
     }

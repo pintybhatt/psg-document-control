@@ -21,12 +21,18 @@ const loading = ref(false);
 const error = ref('');
 let controller;
 const columns = computed(() => [
-    { key: 'timestamp', label: t('adminTimestamp') }, { key: 'actor', label: t('adminActor') },
+    { key: 'timestamp', align: 'center', label: t('adminTimestamp') }, { key: 'actor', label: t('adminActor') },
     { key: 'action', label: t('adminAction') }, { key: 'subject', label: t('adminSubject') }, { key: 'changes', label: t('adminChanges') },
 ]);
 const displayRows = computed(() => rows.value.map(row => ({ ...row, actor: row.actor ?? t('adminSystem'), timestamp: formatDateTime(row.timestamp), action: (language.value === 'lo' ? row.event_lo : row.event_en) || t(`adminAction-${row.action}`), subject: `${t(`adminSubject-${row.subject_type}`)} #${row.subject_id}` })));
-const fieldLabels = { code: 'rbacCode', name_en: 'rbacNameEn', name_lo: 'rbacNameLo', active: 'rbacActive', prefix: 'numberingPrefix', padding: 'numberingPadding', version: 'adminVersion', change_reason: 'numberingReason', permission_keys: 'adminPermissions', register_ids: 'adminRegisterIds', user_id: 'adminAccountId', role_id: 'adminRoleId', review_enabled: 'masterReviewEnabled', review_interval_months: 'masterReviewMonths', review_baseline: 'masterReviewBaseline' };
-const displayValue = (value, field) => field === 'review_baseline' && value === 'completion_date' ? t('masterReviewCompletionBaseline') : value === null ? '—' : typeof value === 'boolean' ? t(value ? 'rbacActive' : 'rbacInactive') : Array.isArray(value) ? value.join(', ') : String(value);
+const fieldLabels = { code: 'rbacCode', name_en: 'rbacNameEn', name_lo: 'rbacNameLo', active: 'rbacActive', prefix: 'numberingPrefix', padding: 'numberingPadding', version: 'adminVersion', change_reason: 'numberingReason', permission_keys: 'adminPermissions', register_ids: 'adminRegisterIds', user_id: 'adminAccountId', role_id: 'adminRoleId', review_enabled: 'masterReviewEnabled', review_interval_months: 'masterReviewMonths', review_baseline: 'masterReviewBaseline', retention_policy: 'retentionPolicy', retention_years: 'retentionYears', retention_basis: 'retentionBasis' };
+function displayValue(value, field) {
+    if (value === null) { return '—'; }
+    if (field === 'retention_policy' || field === 'retention_basis') { return t(`retention-${value}`); }
+    if (field === 'review_baseline' && value === 'completion_date') { return t('masterReviewCompletionBaseline'); }
+    if (typeof value === 'boolean') { return t(value ? 'rbacActive' : 'rbacInactive'); }
+    return Array.isArray(value) ? value.join(', ') : String(value);
+}
 async function load() {
     controller?.abort();
     controller = new AbortController();

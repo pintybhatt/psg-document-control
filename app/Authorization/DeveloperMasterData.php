@@ -49,6 +49,9 @@ class DeveloperMasterData
                         $row['category_code'] = $record->category->code;
                         $row['register_keys'] = $record->registers->map(fn (RegisterConfiguration $register): string => $register->register_key->value)->sort()->values()->all();
                     }
+                    if ($kind === 'categories' && $record->retention_policy !== 'unconfigured') {
+                        $row += $record->only(DocumentRetention::FIELDS);
+                    }
 
                     return $row;
                 })->all();
@@ -66,13 +69,13 @@ class DeveloperMasterData
             })->all();
         $data['policies'] = DB::table('xppl_numbering_policies')->where('company_id', $company->id)->exists() ? ['controlled'] : [];
         $data['policies'] = [...$data['policies'], ...DB::table('xppl_correspondence_policies')->where('company_id', $company->id)->orderBy('register_kind')->pluck('register_kind')->all()];
-        $this->validate($data);
+        $this->validate($data, forImport: false);
 
         return $data;
     }
 
     /** @param array<string, mixed> $data */
-    public function validate(array $data): void
+    public function validate(array $data, bool $forImport = true): void
     {
         $named = ['required', 'array:code,name_en,name_lo,active'];
         $rules = ['schema_version' => ['required', 'integer', 'in:1'], 'company' => $named,
@@ -88,7 +91,7 @@ class DeveloperMasterData
         }
         foreach (['categories', 'registers', 'types', 'numbering'] as $kind) {
             $fields = match ($kind) {
-                'categories' => 'scope,code,name_en,name_lo,description_en,description_lo,active',
+                'categories' => 'scope,code,name_en,name_lo,description_en,description_lo,active,'.implode(',', DocumentRetention::FIELDS),
                 'registers' => 'scope,register_key,description_en,description_lo,active',
                 'types' => 'scope,code,name_en,name_lo,description_en,description_lo,active,category_code,register_keys,review_enabled,review_interval_months,review_baseline',
                 'numbering' => 'scope,register_key,purpose,reset_policy,prefix,padding,format,active',
@@ -114,6 +117,7 @@ class DeveloperMasterData
         if (array_diff(array_keys($data), ['schema_version', 'company', 'sites', 'departments', 'scopes', 'categories', 'registers', 'types', 'numbering', 'policies'])) {
             throw new RuntimeException('Unknown package fields; operational data is not accepted.');
         }
+        $requiresOfficialOutgoingFormat = $forImport && in_array('outgoing', $data['policies'], true);
         $seen = [];
         $errors = [];
         foreach (['sites', 'departments', 'categories', 'registers', 'types', 'numbering'] as $kind) {
@@ -148,6 +152,9 @@ class DeveloperMasterData
                 if (! in_array($row['scope'], $data['scopes'], true)) {
                     $errors[$kind.'.'.$index] = 'Invalid reference: authorization scope is missing.';
                 }
+                if ($kind === 'categories') {
+                    DocumentRetention::configuration($row);
+                }
                 if ($kind === 'types') {
                     if ($row['review_enabled'] && (! $row['review_interval_months'] || $row['review_baseline'] !== 'completion_date')) {
                         $errors['types.'.$index.'.review_enabled'] = 'Enabled review requires an interval and completion_date baseline.';
@@ -166,10 +173,14 @@ class DeveloperMasterData
                 }
                 if ($kind === 'numbering') {
                     Validator::make($row, NumberingFormat::rules() + ['active' => ['required', 'boolean']])->validate();
-                    NumberingFormat::validateResetPolicy($row['format'], NumberingResetPolicy::from($row['reset_policy']));
+                    $resetPolicy = NumberingResetPolicy::from($row['reset_policy']);
+                    NumberingFormat::validateResetPolicy($row['format'], $resetPolicy);
                     NumberingFormat::render($row['prefix'], (int) $row['padding'], 9999, NumberingFormat::MAX_SEQUENCE, $row['format']);
                     if (! isset($seen['registers'][$row['scope'].'/'.$row['register_key']]) || ($row['purpose'] === 'official_outgoing' && $row['register_key'] !== 'outgoing')) {
                         $errors['numbering.'.$index] = 'Invalid reference: numbering register/purpose.';
+                    } elseif ($requiresOfficialOutgoingFormat && $row['purpose'] === 'official_outgoing'
+                        && (! $row['active'] || ! XpplNumbering::supportsOfficialOutgoingFormat($resetPolicy, $row['prefix'], (int) $row['padding'], $row['format']))) {
+                        $errors['numbering.'.$index] = 'Active XPPL outgoing policy requires an active annual official series with four-digit padding and format '.XpplNumbering::OFFICIAL_OUTGOING_PATTERN.'.';
                     }
                     if (isset($seen['prefixes'][$row['prefix']])) {
                         $errors['numbering.'.$index.'.prefix'] = 'Duplicate numbering prefix.';
@@ -251,6 +262,9 @@ class DeveloperMasterData
                 $scope = $scopes[$row['scope']];
                 $attributes = $row;
                 unset($attributes['scope'], $attributes['category_code'], $attributes['register_keys']);
+                if ($kind === 'categories' && array_intersect(DocumentRetention::FIELDS, array_keys($row)) !== []) {
+                    $attributes += ['retention_years' => null, 'retention_basis' => null];
+                }
                 $field = $kind === 'registers' ? 'register_key' : 'code';
                 if ($kind === 'types') {
                     $attributes['category_id'] = $records['categories'][$row['scope'].'/'.$row['category_code']]?->id;

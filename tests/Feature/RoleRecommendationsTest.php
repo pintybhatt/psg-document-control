@@ -78,6 +78,28 @@ class RoleRecommendationsTest extends TestCase
             foreach (['users.manage', 'roles.manage', 'assignments.manage', 'memberships.manage', 'security.audit.view', 'document-access.manage', 'clearances.confidential.manage', 'clearances.highly-confidential.manage'] as $key) {
                 $this->assertNotContains($key, $keys);
             }
+            $this->assertContains('templates.view', $keys);
+
+            $controllerPermissions = [
+                'templates.manage',
+                'templates.publish',
+                'controlled.reviews.record',
+                'incoming.operations.reopen',
+                'outgoing.operations.reopen',
+            ];
+
+            foreach ($controllerPermissions as $permission) {
+                if ($code === 'DOCUMENT_CONTROLLER') {
+                    $this->assertContains($permission, $keys);
+                } else {
+                    $this->assertNotContains($permission, $keys);
+                }
+            }
+
+            foreach (['controlled.approvals.record', 'numbering.manage', 'master-data.manage'] as $permission) {
+                $this->assertNotContains($permission, $keys);
+            }
+
             if ($code === 'DOCUMENT_CONTROLLER') {
                 $this->assertContains('numbering.issue', $keys);
                 $this->assertContains('controlled.release', $keys);
@@ -108,7 +130,7 @@ class RoleRecommendationsTest extends TestCase
     {
         $this->administrator();
         $role = Role::factory()->create(['scope_id' => AuthorizationScope::context('global')->id]);
-        $keys = array_values(array_diff([...$this->recommendation($code), 'incoming.operations.reopen'], ['reports.view']));
+        $keys = array_values(array_diff(array_unique([...$this->recommendation($code), 'incoming.operations.reopen']), ['reports.view']));
         $this->patchJson('/api/v1/roles/'.$role->id, $this->roleData($role, $keys))->assertOk();
         $this->assertEqualsCanonicalizing($keys, $role->permissions()->pluck('key')->all());
         $this->assertDatabaseHas('rbac_audits', ['subject_id' => $role->id, 'subject_type' => 'role', 'action' => 'role.saved']);

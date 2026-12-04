@@ -26,6 +26,8 @@ it('selects a date, emits ISO, updates display and returns focus without submitt
     expect(wrapper.findAll('button').every(button => button.attributes('type') === 'button')).toBe(true);
 });
 it('keeps manual invalid values invalid and repairs validity after selection, model changes or clearing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-27T05:00:00Z'));
     const wrapper = render(); const input = wrapper.get('#date');
     await input.setValue('31/02/2026'); await input.trigger('blur');
     expect(input.element.checkValidity()).toBe(false); expect(input.attributes('aria-invalid')).toBe('true');

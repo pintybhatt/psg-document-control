@@ -31,6 +31,7 @@ use App\Http\Middleware\AuditDocumentStorageRequests;
 use App\Http\Middleware\EnsureActiveUserSession;
 use App\Http\Middleware\EnsureAdministrationAccess;
 use App\Http\Middleware\EnsureDevelopmentEnvironment;
+use App\Http\Middleware\EnsureTemplateAccess;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Route;
 
@@ -50,6 +51,7 @@ $pages = [
     'incoming' => '/incoming',
     'outgoing' => '/outgoing',
     'controlled-documents' => '/controlled-documents',
+    'document-templates' => '/document-templates',
     'document-search' => '/document-search',
     'reports' => '/reports',
     'administration' => '/administration',
@@ -59,6 +61,9 @@ foreach ($pages as $page => $path) {
     $middleware = ['auth:web', EnsureActiveUserSession::class];
     if ($page === 'administration') {
         $middleware[] = EnsureAdministrationAccess::class;
+    }
+    if ($page === 'document-templates') {
+        $middleware[] = EnsureTemplateAccess::class;
     }
     Route::view($path, 'app', ['page' => $page, 'pages' => $pages])
         ->middleware($middleware)->name('dcms.'.$page);
@@ -96,11 +101,15 @@ Route::middleware(['auth:web', EnsureActiveUserSession::class])->group(function 
         Route::get('approval-workflows/roles', [ApprovalWorkflowController::class, 'roles'])->name('approval-workflows.roles');
         Route::post('approval-workflows/{register}', [ApprovalWorkflowController::class, 'store'])->name('approval-workflows.store');
         Route::get('approval-workflows/{register}/history', [ApprovalWorkflowController::class, 'history'])->name('approval-workflows.history');
+        Route::get('document-templates/contexts', [TemplateCatalogueController::class, 'contexts'])->name('templates.contexts');
         Route::get('document-templates', [TemplateCatalogueController::class, 'index'])->name('templates.index');
         Route::get('document-templates/sources', [TemplateCatalogueController::class, 'sources'])->name('templates.sources');
         Route::post('document-templates', [TemplateCatalogueController::class, 'store'])->name('templates.store');
         Route::get('document-templates/{template}', [TemplateCatalogueController::class, 'show'])->name('templates.show');
+        Route::patch('document-templates/{template}', [TemplateCatalogueController::class, 'update'])->name('templates.update');
+        Route::post('document-templates/{template}/versions', [TemplateCatalogueController::class, 'createReplacement'])->name('templates.versions.store');
         Route::post('document-templates/{template}/publish', [TemplateCatalogueController::class, 'publish'])->name('templates.publish');
+        Route::get('document-templates/{template}/preview', [TemplateCatalogueController::class, 'preview'])->middleware(AuditDocumentStorageRequests::class)->name('templates.preview');
         Route::get('document-templates/{template}/download', [TemplateCatalogueController::class, 'download'])->middleware(AuditDocumentStorageRequests::class)->name('templates.download');
         Route::post('document-templates/{template}/retire', [TemplateCatalogueController::class, 'retire'])->name('templates.retire');
         Route::get('document-search/lookups', [DocumentSearchController::class, 'lookups'])->name('document-search.lookups');
@@ -118,6 +127,7 @@ Route::middleware(['auth:web', EnsureActiveUserSession::class])->group(function 
         Route::post('controlled-documents/{record}/register', [ControlledDocumentController::class, 'register'])->name('controlled.register');
         Route::post('controlled-documents/{record}/revisions', [ControlledDocumentController::class, 'revise'])->name('controlled.revise');
         Route::post('controlled-documents/{record}/revisions/{revision}/reviews', [ControlledDocumentController::class, 'recordReview'])->name('controlled.reviews.record');
+        Route::post('controlled-documents/{record}/revisions/{revision}/review-date-adjustments', [ControlledDocumentController::class, 'adjustReviewDate'])->name('controlled.reviews.adjust');
         Route::post('controlled-documents/{record}/revisions/{revision}/approvals', [ControlledDocumentController::class, 'recordApproval'])->name('controlled.approvals.record');
         Route::post('controlled-documents/{record}/release', [ControlledDocumentController::class, 'release'])->name('controlled.release');
         Route::post('controlled-documents/{record}/status', [ControlledDocumentController::class, 'changeStatus'])->name('controlled.changeStatus');

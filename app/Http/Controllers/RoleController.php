@@ -8,6 +8,7 @@ use App\Authorization\PermissionCatalog;
 use App\Http\Requests\RbacScopeRequest;
 use App\Http\Requests\StoreRoleRequest;
 use App\Http\Resources\RoleResource;
+use App\Http\TableSort;
 use App\Models\Permission;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -25,7 +26,13 @@ class RoleController extends Controller
             $query->where(fn ($query) => $query->where('code', 'like', $term)->orWhere('name_en', 'like', $term)->orWhere('name_lo', 'like', $term));
         }
 
-        $resources = RoleResource::collection($query->orderBy('code')->paginate($request->integer('per_page', 10)));
+        if (! TableSort::apply($query, $request, [
+            'display_name' => TableSort::localizedText('name_en', 'name_lo', $request->input('language') === 'lo'),
+            'status' => 'active',
+        ])) {
+            $query->orderBy('code');
+        }
+        $resources = RoleResource::collection($query->orderBy('id')->paginate($request->integer('per_page', 10)));
         $resources->collection->each(fn (RoleResource $resource): RoleResource => $resource->forScope($scope));
 
         return $resources;

@@ -6,6 +6,7 @@ use App\Authorization\AccessControl;
 use App\Authorization\ManageUserOnboarding;
 use App\Authorization\MembershipAccess;
 use App\Authorization\RbacMutation;
+use App\Http\TableSort;
 use App\Models\AuthorizationScope;
 use App\Models\OrganizationMembership;
 use App\Models\RbacAudit;
@@ -30,7 +31,10 @@ class UserManagementController extends Controller
             $term = '%'.$data['q'].'%';
             $query->where(fn ($query) => $query->where('name', 'like', $term)->orWhere('email', 'like', $term));
         }
-        $users = $query->orderBy('name')->orderBy('id')->paginate(10, ['id', 'name', 'email', 'active', 'preferred_language']);
+        if (! TableSort::apply($query, $request, ['name' => "NULLIF(name, '')", 'email' => "NULLIF(email, '')", 'active' => 'active'])) {
+            $query->orderBy('name');
+        }
+        $users = $query->orderBy('id')->paginate(10, ['id', 'name', 'email', 'active', 'preferred_language']);
 
         return response()->json($users);
     }

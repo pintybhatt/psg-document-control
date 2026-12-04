@@ -67,7 +67,7 @@ const byKey = {
     approvalSubmit: paperPlane, approvalApprove: checkCircle, 'controlledAction-release': fileCheck, confidentialityFindDocuments: search,
     confidentialityManageAccess: shieldCheck, confidentialityGrantClearance: shieldCheck, workflowHistory: clockArrow, confidentialityFindUsers: search,
     confidentialityGrantDocument: shieldCheck, controlledEdit: edit, 'controlledAction-register': checkCircle, 'controlledAction-approvals': clipboardCheck,
-    controlledCreate: plus, 'controlledAction-reviews': clipboardCheck, incomingClose: archive, incomingReopen: undo, incomingLink: link,
+    controlledCreate: plus, 'controlledAction-reviews': clipboardCheck, 'controlledAction-adjust_review_date': filePen, controlledResetFilters: undo, incomingClose: archive, incomingReopen: undo, incomingLink: link,
     incomingUpdateHandling: floppyDisk, incomingFollowUp: reply, incomingFind: search, numberingPolicyActivate: checkCircle,
     numberingXpplReview: clipboardCheck, membershipFind: search, incomingUnlink: closeCircle, authLogout: arrowRightToBracket,
     'storageAction-checkout': arrowRight, 'storageAction-return': undo, storageAddCopy: plus, controlledRetryLoad: refresh,

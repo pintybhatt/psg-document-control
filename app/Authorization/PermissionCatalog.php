@@ -98,7 +98,7 @@ class PermissionCatalog
     /** @return array<string, array{permission_keys: list<string>, scope_types: list<string>}> */
     public static function recommendations(): array
     {
-        $viewer = ['organization.access', 'documents.metadata.view', 'documents.content.preview', 'documents.attachments.download', 'reports.view'];
+        $viewer = ['organization.access', 'documents.metadata.view', 'documents.content.preview', 'documents.attachments.download', 'reports.view', 'templates.view'];
         $operationalScopes = ['global', 'company', 'site'];
 
         return [
@@ -110,7 +110,9 @@ class PermissionCatalog
                 'permission_keys' => [...$viewer, 'incoming.drafts.manage', 'incoming.register', 'incoming.operations.manage',
                     'outgoing.drafts.manage', 'outgoing.register', 'outgoing.operations.manage',
                     'controlled.drafts.manage', 'controlled.register', 'controlled.release', 'controlled.status.manage',
-                    'numbering.issue', 'documents.attachments.manage', 'documents.custody.manage', 'storage-locations.manage', 'documents.audit.view'],
+                    'numbering.issue', 'documents.attachments.manage', 'documents.custody.manage', 'storage-locations.manage', 'documents.audit.view',
+                    'templates.manage', 'templates.publish', 'controlled.reviews.record',
+                    'incoming.operations.reopen', 'outgoing.operations.reopen'],
                 'scope_types' => $operationalScopes,
             ],
             'DEPARTMENT_USER' => [

@@ -1,5 +1,7 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import DataTable from './ui/DataTable.vue';
 import UiButton from './ui/UiButton.vue';
 import StatusBadge from './ui/StatusBadge.vue';
 import IconButton from './ui/IconButton.vue';
@@ -18,7 +20,16 @@ const request = createJsonClient(props.csrfToken);
 const users = ref([]);
 const search = ref('');
 const page = ref(1);
-const lastPage = ref(1);
+const total = ref(0);
+const { sort, sortParams, resetSort } = useTableSort();
+const columns = computed(() => [
+    { key: 'name', label: t('userName'), sortable: true },
+    { key: 'email', label: t('userEmail'), sortable: true },
+    { key: 'active', label: t('uiStatus'), align: 'center', sortable: true },
+    { key: 'actions', label: t('rbacActions'), align: 'center' },
+]);
+let listController;
+let appliedSearch = '';
 const loading = ref(false);
 const saving = ref(false);
 const editing = ref(null);
@@ -96,7 +107,8 @@ function handleError(exception) {
         [field, messages.map(message => Object.hasOwn(validationKeys, message) ? validationKeys[message] : message)]));
     error.value = Object.values(fields.value).flat()[0] ?? exception.message ?? 'userRequestFailed';
     if ([401, 403, 419].includes(exception.status)) {
-        editorController?.abort(); siteController?.abort(); scopeController?.abort();
+        resetSort(); users.value = []; total.value = 0;
+        listController?.abort(); editorController?.abort(); siteController?.abort(); scopeController?.abort();
         existingAccess.value = { memberships: [], assignments: [] };
         companies.value = []; sites.value = []; departments.value = []; roles.value = null;
         editing.value = null; confirming.value = false; pending.value = null;
@@ -165,14 +177,24 @@ watch(() => accessForm.site_id, async siteId => {
 });
 
 async function load() {
+    listController?.abort(); listController = new AbortController();
+    const signal = listController.signal;
     loading.value = true;
     error.value = '';
+    const params = new URLSearchParams(Object.entries({ q: appliedSearch, page: page.value, ...sortParams.value }).filter(([, value]) => value != null));
     try {
-        const response = await request(`${props.endpoint}?${new URLSearchParams({ q: search.value, page: page.value })}`);
+        const response = await request(`${props.endpoint}?${params}`, { signal });
+        if (signal.aborted) { return; }
         users.value = response.data;
-        lastPage.value = response.last_page;
-    } catch (exception) { handleError(exception); }
-    finally { loading.value = false; }
+        total.value = response.total ?? response.data.length;
+    } catch (exception) { if (!signal.aborted) { handleError(exception); } }
+    finally { if (signal === listController.signal) { loading.value = false; } }
+}
+
+function searchUsers() {
+    appliedSearch = search.value;
+    page.value = 1;
+    load();
 }
 
 async function open(user = null) {
@@ -245,13 +267,8 @@ function closeEditor() {
     editing.value = null; editorController?.abort(); siteController?.abort(); scopeController?.abort();
 }
 
-async function changePage(direction) {
-    page.value += direction;
-    await load();
-}
-
 onMounted(load);
-onBeforeUnmount(() => { editorController?.abort(); siteController?.abort(); scopeController?.abort(); });
+onBeforeUnmount(() => { listController?.abort(); editorController?.abort(); siteController?.abort(); scopeController?.abort(); });
 </script>
 
 <template>
@@ -260,19 +277,15 @@ onBeforeUnmount(() => { editorController?.abort(); siteController?.abort(); scop
             <h3 id="users-heading" class="text-lg font-semibold">{{ t('userManagementTitle') }}</h3>
             <UiButton :disabled="saving" @click="open()">{{ t('userCreate') }}</UiButton>
         </div>
-        <form class="flex flex-wrap items-end gap-3" @submit.prevent="page = 1; load()">
+        <form class="flex flex-wrap items-end gap-3" @submit.prevent="searchUsers">
             <TextInput v-model="search" type="search" :label="t('userSearch')" :placeholder="t('userSearchPlaceholder')" />
             <UiButton type="submit" variant="secondary" :loading="loading">{{ t('userFind') }}</UiButton>
         </form>
         <p v-if="error && !editing" role="alert" class="text-sm text-red-700">{{ t(error) }}</p>
-        <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-            <table class="w-full text-left text-sm">
-                <thead class="bg-slate-50"><tr><th class="p-3">{{ t('userName') }}</th><th class="p-3">{{ t('userEmail') }}</th><th class="p-3">{{ t('uiStatus') }}</th><th class="p-3">{{ t('rbacActions') }}</th></tr></thead>
-                <tbody><tr v-for="user in users" :key="user.id" class="border-t border-slate-200"><td class="p-3">{{ user.name }}</td><td class="p-3">{{ user.email }}</td><td class="p-3"><StatusBadge :status="user.active ? 'active' : 'inactive'" :label="t(user.active ? 'rbacActive' : 'rbacInactive')" /></td><td class="p-3"><IconButton action="edit" :label="t('rbacEdit')" :disabled="saving" @click="open(user)" /></td></tr></tbody>
-            </table>
-            <p v-if="!loading && !users.length" class="p-4 text-sm text-slate-500">{{ t('userNone') }}</p>
-        </div>
-        <div class="flex items-center gap-3"><UiButton variant="secondary" :disabled="page <= 1 || loading" @click="changePage(-1)">{{ t('userPrevious') }}</UiButton><span class="text-sm">{{ page }} / {{ lastPage }}</span><UiButton variant="secondary" :disabled="page >= lastPage || loading" @click="changePage(1)">{{ t('userNext') }}</UiButton></div>
+        <DataTable v-model:page="page" v-model:sort="sort" :rows="users" :columns="columns" :caption="t('userManagementTitle')" :loading="loading" server-side :total="total" @change="load">
+            <template #cell-active="{ row }"><StatusBadge :status="row.active ? 'active' : 'inactive'" :label="t(row.active ? 'rbacActive' : 'rbacInactive')" /></template>
+            <template #cell-actions="{ row }"><IconButton action="edit" :label="t('rbacEdit')" :disabled="saving" @click="open(row)" /></template>
+        </DataTable>
         <FormModal v-if="editing" :title="t(editing.id === null ? 'userCreate' : 'userEdit')" :subtitle="editing.id === null ? '' : editing.email" :busy="saving" @close="closeEditor">
         <form ref="editor" @submit.prevent="save">
             <p v-if="error" data-user-error role="alert" tabindex="-1" class="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ t(error) }}</p>

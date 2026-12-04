@@ -18,7 +18,16 @@ use Illuminate\Validation\ValidationException;
 
 class XpplNumbering
 {
+    public const OFFICIAL_OUTGOING_PATTERN = 'XPPL-OUT-{year2}-{sequence}';
+
     public function __construct(private AccessControl $access) {}
+
+    /** @param array{pattern: string, company?: string, department?: string, document_type?: string}|null $format */
+    public static function supportsOfficialOutgoingFormat(NumberingResetPolicy $resetPolicy, string $prefix, int $padding, ?array $format): bool
+    {
+        return $resetPolicy === NumberingResetPolicy::Annual && $padding === 4
+            && str_replace('{prefix}', $prefix, $format['pattern'] ?? '') === self::OFFICIAL_OUTGOING_PATTERN;
+    }
 
     public function policyActive(int $companyId, string $kind = 'controlled'): bool
     {

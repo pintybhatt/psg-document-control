@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Authorization\AdministrationHistory;
+use App\Authorization\DocumentRetention;
 use App\Http\Requests\RbacScopeRequest;
 use App\ManagementReport;
 use Illuminate\Http\JsonResponse;
@@ -17,7 +18,7 @@ class AdministrationHistoryController extends Controller
         $scope = $request->scopeContext();
         $records = $history->query($request->user(), $scope, $data['source'])->paginate($request->integer('per_page', 10));
         $records->through(function (object $record) use ($labels): array {
-            $fields = ['code', 'name_en', 'name_lo', 'active', 'prefix', 'padding', 'version', 'change_reason', 'permission_keys', 'register_ids', 'user_id', 'role_id', 'review_enabled', 'review_interval_months', 'review_baseline'];
+            $fields = ['code', 'name_en', 'name_lo', 'active', 'prefix', 'padding', 'version', 'change_reason', 'permission_keys', 'register_ids', 'user_id', 'role_id', 'review_enabled', 'review_interval_months', 'review_baseline', ...DocumentRetention::FIELDS];
             $before = json_decode($record->before ?? '{}', true) ?: [];
             $after = json_decode($record->after ?? '{}', true) ?: [];
             $changes = [];
@@ -28,7 +29,7 @@ class AdministrationHistoryController extends Controller
                     $old = $old === null ? null : (bool) $old;
                     $new = $new === null ? null : (bool) $new;
                 }
-                if ($field === 'review_interval_months') {
+                if (in_array($field, ['review_interval_months', 'retention_years'], true)) {
                     $old = $old === null ? null : (int) $old;
                     $new = $new === null ? null : (int) $new;
                 }

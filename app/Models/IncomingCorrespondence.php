@@ -62,6 +62,6 @@ class IncomingCorrespondence extends Model implements FormalNumberedRegistration
 
     protected function casts(): array
     {
-        return ['correspondence_date' => 'date', 'received_date' => 'date', 'registered_at' => 'datetime'];
+        return ['correspondence_date' => 'date', 'received_date' => 'date', 'registered_at' => 'datetime', 'retention_snapshot' => 'array'];
     }
 }

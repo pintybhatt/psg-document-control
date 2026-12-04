@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Authorization\DocumentReporting;
+use App\Authorization\DocumentReview;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -18,7 +19,7 @@ class DashboardController extends Controller
         $recent = (clone $documents)->whereIn('register', ['incoming', 'outgoing'])->orderByDesc('created_at')->orderBy('register')->orderByDesc('id')->limit(8)->get();
         $due = (clone $documents)->where('register', 'incoming')->where('registered', 1)->where('status', '<>', 'closed')
             ->whereDate('due_date', '<=', today()->addDays(7))->orderBy('due_date')->orderBy('id')->limit(8)->get();
-        $reviews = (clone $documents)->whereNotNull('authoritative_revision')->whereDate('review_date', '<=', today()->addDays(30))->orderBy('review_date')->orderBy('id')->limit(8)->get();
+        $reviews = (clone $documents)->whereNotNull('authoritative_revision')->whereDate('review_date', '<=', DocumentReview::today()->addDays(DocumentReview::DUE_SOON_DAYS)->toDateString())->orderBy('review_date')->orderBy('id')->limit(8)->get();
         $quickActions = [];
         foreach ($contexts as $context) {
             foreach (['incoming', 'outgoing'] as $kind) {

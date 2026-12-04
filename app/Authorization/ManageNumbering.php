@@ -43,6 +43,7 @@ class ManageNumbering
         return $this->saveAuthorized($actor, $scope, [
             'register_id' => $register->id, 'purpose' => $purpose->value, 'reset_policy' => 'annual',
             'prefix' => 'XPPL/DCMS/'.strtoupper($kind).'/'.$register->id.'/'.strtoupper($purpose->value), 'padding' => 4, 'active' => true,
+            'format' => $purpose === NumberingPurpose::OfficialOutgoing ? ['pattern' => XpplNumbering::OFFICIAL_OUTGOING_PATTERN] : null,
             'change_reason' => 'Supporting configuration under activated XPPL correspondence policy',
         ], null, true);
     }

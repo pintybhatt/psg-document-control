@@ -49,7 +49,7 @@ class DocumentReporting
             ->leftJoin('users as owner', fn (JoinClause $join): JoinClause => $join->whereRaw('owner.id = COALESCE(released.owner_id, draft_focus.owner_id)'))
             ->leftJoin('users as custodian', fn (JoinClause $join): JoinClause => $join->whereRaw('custodian.id = COALESCE(released.custodian_id, draft_focus.custodian_id)'))
             ->select(['d.*', 'p.company_id', 'p.site_id', 'p.department_id', 'p.classification', 'type.category_id', 'io.due_date'])
-            ->selectRaw('COALESCE((SELECT review.next_review_date FROM controlled_document_reviews review WHERE review.revision_id = released.id ORDER BY review.id DESC LIMIT 1), released.review_date) as review_date')
+            ->selectRaw(DocumentReview::effectiveReviewDateSql('released').' as review_date')
             ->selectRaw('company.name_en as company_en, company.name_lo as company_lo, site.name_en as site_en, site.name_lo as site_lo, department.name_en as department_en, department.name_lo as department_lo')
             ->selectRaw('type.name_en as type_en, type.name_lo as type_lo, category.name_en as category_en, category.name_lo as category_lo')
             ->selectRaw('COALESCE(released.owner_id, draft_focus.owner_id) as owner_id, COALESCE(released.owner_name, owner.name) as owner_name, COALESCE(released.custodian_name, custodian.name) as custodian_name')
@@ -100,6 +100,8 @@ class DocumentReporting
     public function metric(Builder $documents, string $metric): Builder
     {
         $today = today()->format('Y-m-d');
+        $reviewToday = DocumentReview::today();
+        $reviewTodayString = $reviewToday->toDateString();
         match ($metric) {
             'registered' => $documents->where('registered', 1),
             'open' => $documents->where('registered', 1)->whereIn('register', ['incoming', 'outgoing'])->where('status', '<>', 'closed'),
@@ -107,8 +109,8 @@ class DocumentReporting
             'pending_response', 'dispatched', 'delivered', 'acknowledged' => $documents->where($metric, 1),
             'overdue' => $documents->where('register', 'incoming')->where('registered', 1)->where('status', '<>', 'closed')->whereDate('due_date', '<', $today),
             'due_soon' => $documents->where('register', 'incoming')->where('registered', 1)->where('status', '<>', 'closed')->whereBetween(DB::raw('DATE(due_date)'), [$today, today()->addDays(7)->format('Y-m-d')]),
-            'review_overdue' => $documents->whereNotNull('authoritative_revision')->whereDate('review_date', '<', $today),
-            'review_soon' => $documents->whereNotNull('authoritative_revision')->whereBetween(DB::raw('DATE(review_date)'), [$today, today()->addDays(30)->format('Y-m-d')]),
+            'review_overdue' => $documents->whereNotNull('authoritative_revision')->whereDate('review_date', '<', $reviewTodayString),
+            'review_soon' => $documents->whereNotNull('authoritative_revision')->whereBetween(DB::raw('DATE(review_date)'), [$reviewTodayString, $reviewToday->addDays(DocumentReview::DUE_SOON_DAYS)->toDateString()]),
             'checkout_overdue' => $documents->whereIn('profile_id', DB::table('physical_copies')->where('status', 'checked_out')->whereDate('expected_return_date', '<', $today)->select('profile_id')),
             'inventory_discrepancy' => $documents->whereIn('profile_id', $this->discrepancies()->select('profile_id')),
             default => null,
@@ -145,7 +147,9 @@ class DocumentReporting
     {
         $today = today()->format('Y-m-d');
         $soon = today()->addDays(7)->format('Y-m-d');
-        $reviewSoon = today()->addDays(30)->format('Y-m-d');
+        $reviewToday = DocumentReview::today();
+        $reviewTodayString = $reviewToday->toDateString();
+        $reviewSoon = $reviewToday->addDays(DocumentReview::DUE_SOON_DAYS)->toDateString();
         $row = (clone $documents)->selectRaw("COUNT(*) as total,
             SUM(CASE WHEN register = 'incoming' THEN 1 ELSE 0 END) as incoming,
             SUM(CASE WHEN register = 'outgoing' THEN 1 ELSE 0 END) as outgoing,
@@ -165,7 +169,7 @@ class DocumentReporting
             SUM(CASE WHEN register = 'controlled' AND status = 'archived' THEN 1 ELSE 0 END) as archived,
             SUM(dispatched) as dispatched, SUM(delivered) as delivered, SUM(acknowledged) as acknowledged,
             SUM(CASE WHEN register = 'incoming' AND registered = 1 THEN 1 ELSE 0 END) as registered_incoming,
-            SUM(CASE WHEN register = 'outgoing' AND registered = 1 THEN 1 ELSE 0 END) as registered_outgoing", [$today, $today, $soon, $today, $today, $reviewSoon])->first();
+            SUM(CASE WHEN register = 'outgoing' AND registered = 1 THEN 1 ELSE 0 END) as registered_outgoing", [$today, $today, $soon, $reviewTodayString, $reviewTodayString, $reviewSoon])->first();
         $totals = array_map(intval(...), (array) $row);
         $physical = DB::query()->fromSub($this->physical(clone $documents, $filters), 'copies')->selectRaw("COUNT(*) as physical_copies, SUM(COALESCE(inventory_discrepancy, 0)) as outstanding_discrepancies, SUM(CASE WHEN kind = 'original' THEN 1 ELSE 0 END) as originals, SUM(CASE WHEN custody_status = 'stored' THEN 1 ELSE 0 END) as `stored`, SUM(CASE WHEN custody_status = 'checked_out' THEN 1 ELSE 0 END) as checked_out, SUM(CASE WHEN custody_status = 'checked_out' AND DATE(expected_return_date) < ? THEN 1 ELSE 0 END) as checkout_overdue", [$today]);
         $physical = $physical->first();

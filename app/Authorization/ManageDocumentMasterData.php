@@ -45,6 +45,9 @@ class ManageDocumentMasterData
             abort_if($record === null, 404);
             $before = $id === null ? null : $this->snapshot($record);
             $record->fill(collect($data)->only(['code', 'register_key', 'category_id', 'name_en', 'name_lo', 'description_en', 'description_lo', 'active'])->all());
+            if ($record instanceof DocumentCategory) {
+                $record->fill(DocumentRetention::configuration($data));
+            }
             if ($record instanceof DocumentType) {
                 $policy = collect($data)->only(['review_enabled', 'review_interval_months', 'review_baseline'])->all();
                 $policy = Validator::make($policy, [
@@ -93,6 +96,10 @@ class ManageDocumentMasterData
     /** @return array<string, mixed> */
     private function snapshot(ScopedDocumentMaster $record): array
     {
-        return $record->getAttributes() + ($record instanceof DocumentType ? ['register_ids' => $record->registers()->orderBy('id')->pluck('register_configurations.id')->all()] : []);
+        return $record->getAttributes() + match (true) {
+            $record instanceof DocumentCategory => ['retention_policy' => 'unconfigured', 'retention_years' => null, 'retention_basis' => null],
+            $record instanceof DocumentType => ['register_ids' => $record->registers()->orderBy('id')->pluck('register_configurations.id')->all()],
+            default => [],
+        };
     }
 }

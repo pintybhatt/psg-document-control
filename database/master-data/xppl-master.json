@@ -867,7 +867,9 @@
             "reset_policy": "annual",
             "prefix": "XPPL/DCMS/OUTGOING/5/OFFICIAL_OUTGOING",
             "padding": 4,
-            "format": null,
+            "format": {
+                "pattern": "XPPL-OUT-{year2}-{sequence}"
+            },
             "active": true
         },
         {

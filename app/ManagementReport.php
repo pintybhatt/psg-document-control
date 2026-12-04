@@ -52,6 +52,7 @@ class ManagementReport extends CorrespondenceReport
             'approval_approved' => ['Revision approval recorded', 'ບັນທຶກການອະນຸມັດສະບັບ'],
             'approval_rejected' => ['Revision rejection recorded', 'ບັນທຶກການປະຕິເສດສະບັບ'],
             'review_completed' => ['Document review completed', 'ທົບທວນເອກະສານສຳເລັດ'],
+            'review_date_adjusted' => ['Document review due date adjusted', 'ປັບວັນຄົບກຳນົດທົບທວນເອກະສານ'],
             'review_policy.updated' => ['Document review policy changed', 'ປ່ຽນນະໂຍບາຍທົບທວນເອກະສານ'],
             'created' => ['Draft created', 'ສ້າງຮ່າງ'], 'updated' => ['Metadata updated', 'ປັບປຸງຂໍ້ມູນ'], 'registered' => ['Formally registered', 'ລົງທະບຽນທາງການ'], 'number.issued' => ['Number issued', 'ອອກເລກທີ'],
             'correct_details' => ['Metadata corrected', 'ແກ້ໄຂຂໍ້ມູນ'], 'update' => ['Assignment / handling updated', 'ປັບປຸງການມອບໝາຍ / ດຳເນີນງານ'], 'close' => ['Closed', 'ປິດແລ້ວ'], 'reopen' => ['Reopened', 'ເປີດຄືນ'], 'note' => ['Follow-up added', 'ເພີ່ມການຕິດຕາມ'],

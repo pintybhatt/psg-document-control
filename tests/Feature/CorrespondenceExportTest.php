@@ -165,7 +165,9 @@ class CorrespondenceExportTest extends TestCase
         } finally {
             $book->disconnectWorksheets();
         }
-        $this->assertDatabaseHas('document_security_audits', ['actor_id' => $reader->id, 'event' => 'access.denied', 'reason' => 'clearance_denied']);
+        // Bulk exports exclude unauthorized profiles before individual access checks.
+        // Direct document access continues to use the canonical denial audit policy.
+        $this->assertDatabaseMissing('document_security_audits', ['actor_id' => $reader->id, 'event' => 'access.denied', 'reason' => 'clearance_denied']);
         $this->assertSame(12, DocumentSecurityAudit::query()->where('actor_id', $reader->id)->where('event', 'access.allowed')->count());
     }
 

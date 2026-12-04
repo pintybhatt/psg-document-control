@@ -4,10 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Authorization\CorrespondenceContexts;
 use App\Authorization\DocumentApprovals;
+use App\Authorization\DocumentRetention;
+use App\Authorization\DocumentReview;
 use App\Authorization\ManageControlledDocuments;
 use App\Http\Requests\ControlledDocumentRequest;
 use App\Http\Resources\ControlledDocumentResource;
+use App\Http\TableSort;
 use App\Models\ControlledDocumentReview;
+use App\Models\ControlledDocumentReviewAdjustment;
 use App\Models\ControlledRevisionApproval;
 use App\Models\DocumentType;
 use App\Models\RegisterConfiguration;
@@ -26,26 +30,45 @@ class ControlledDocumentController extends Controller
     {
         $page = $request->integer('page', 1);
         $perPage = $request->integer('per_page', 10);
-        $query = $manager->query($request->documentScope())->with(['profile', 'type.category', 'revisions.owner', 'revisions.custodian', 'currentRevision'])
-            ->when($request->filled('status'), fn (Builder $query): Builder => $query->where('status', $request->input('status')))
-            ->when($request->filled('type_id'), fn (Builder $query): Builder => $query->where('type_id', $request->integer('type_id')))
+        $contexts = $manager->authorizedListingContexts(
+            $request->user(),
+            $request->integer('company_id'),
+            $request->integer('site_id'),
+            $request->filled('department_id') ? $request->integer('department_id') : null,
+            $request->boolean('all_departments')
+        );
+        $query = $manager->listingQuery($request->user(), $contexts)
+            ->when($request->filled('status'), fn (Builder $query): Builder => $query->where('controlled_documents.status', $request->input('status')))
+            ->when($request->filled('type_id'), fn (Builder $query): Builder => $query->where('controlled_documents.type_id', $request->integer('type_id')))
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $term = '%'.$request->input('search').'%';
-                $query->where(fn (Builder $query): Builder => $query->where('document_code', 'like', $term)->orWhere('internal_number', 'like', $term)
+                $query->where(fn (Builder $query): Builder => $query->where('controlled_documents.document_code', 'like', $term)->orWhere('controlled_documents.internal_number', 'like', $term)
                     ->orWhereHas('revisions', fn (Builder $query): Builder => $query->where('title_en', 'like', $term)->orWhere('title_lo', 'like', $term)));
-            })->orderByDesc('id');
+            });
+
+        $lastRevision = '(SELECT %s FROM controlled_revisions WHERE document_id = controlled_documents.id ORDER BY revision_number DESC LIMIT 1)';
+        $revision = 'COALESCE(authoritative_rev.revision_number, '.sprintf($lastRevision, 'revision_number').')';
+        $title = $request->input('language') === 'lo' ? "COALESCE(NULLIF(title_lo, ''), NULLIF(title_en, ''))" : "NULLIF(title_en, '')";
+        $currentTitle = str_replace(['title_en', 'title_lo'], ['authoritative_rev.title_en', 'authoritative_rev.title_lo'], $title);
+
+        TableSort::apply($query, $request, [
+            'document_code' => [...TableSort::identifier("NULLIF(controlled_documents.document_code, '')", $query->getQuery()->getConnection()->getDriverName()), $revision],
+            'title' => "CASE WHEN authoritative_rev.id IS NOT NULL THEN {$currentTitle} ELSE ".sprintf($lastRevision, $title).' END',
+            'department' => TableSort::departmentName('controlled_documents', $request->input('language') === 'lo'),
+            'revision' => $revision,
+            'status' => TableSort::documentStatus('controlled_documents.status'),
+            'effective_review_date' => DocumentReview::effectiveReviewDateSql('authoritative_rev'),
+        ], 'controlledValidation');
+
+        $paginator = $query->orderByDesc('controlled_documents.id')->paginate($perPage, ['*'], 'page', $page);
+
         $rows = [];
-        $total = 0;
-        foreach ($query->lazy() as $record) {
-            if ($manager->canRead($request->user(), $record)) {
-                if ($total >= ($page - 1) * $perPage && count($rows) < $perPage) {
-                    $rows[] = $record;
-                }
-                $total++;
-            }
+        foreach ($paginator->items() as $record) {
+            abort_unless($manager->canRead($request->user(), $record), 404);
+            $rows[] = $record;
         }
 
-        return response()->json(['data' => ControlledDocumentResource::collection($rows), 'meta' => ['total' => $total, 'current_page' => $page, 'per_page' => $perPage]]);
+        return response()->json(['data' => ControlledDocumentResource::collection($rows), 'meta' => ['total' => $paginator->total(), 'current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage()]]);
     }
 
     public function lookups(ControlledDocumentRequest $request, ManageControlledDocuments $manager): JsonResponse
@@ -82,8 +105,23 @@ class ControlledDocumentController extends Controller
 
         $focus = $model->revisions()->whereNull('released_at')->first() ?? $model->currentRevision;
 
-        return response()->json(['data' => new ControlledDocumentResource($model), 'approval_execution' => $focus ? app(DocumentApprovals::class)->panel($request->user(), $model, $focus) : null, 'audits' => $model->audits()->get(['id', 'revision_id', 'actor_id', 'action', 'reason', 'changed_fields', 'created_at']), 'related' => $related,
+        return response()->json(['data' => new ControlledDocumentResource($model), 'retention' => DocumentRetention::summarize($model),
+            'review_schedule' => DocumentReview::summarize($model),
+            'approval_execution' => $focus ? app(DocumentApprovals::class)->panel($request->user(), $model, $focus) : null, 'audits' => $model->audits()->get(['id', 'revision_id', 'actor_id', 'action', 'reason', 'changed_fields', 'created_at']), 'related' => $related,
             'reviews' => ControlledDocumentReview::query()->whereIn('revision_id', $model->revisions()->select('id'))->orderBy('id')->get(['id', 'revision_id', 'actor_id', 'document_version', 'outcome', 'comments', 'recorded_at', 'interval_months', 'baseline', 'next_review_date']),
+            'review_adjustments' => ControlledDocumentReviewAdjustment::query()->whereIn('revision_id', $model->revisions()->select('id'))->with('actor:id,name')->orderBy('id')
+                ->get(['id', 'revision_id', 'actor_id', 'document_version', 'previous_review_date', 'new_review_date', 'reason', 'recorded_at'])
+                ->map(fn (ControlledDocumentReviewAdjustment $entry): array => [
+                    'id' => $entry->id,
+                    'revision_id' => $entry->revision_id,
+                    'actor_id' => $entry->actor_id,
+                    'actor_name' => $entry->actor?->name,
+                    'document_version' => $entry->document_version,
+                    'previous_review_date' => $entry->previous_review_date->format('Y-m-d'),
+                    'new_review_date' => $entry->new_review_date->format('Y-m-d'),
+                    'reason' => $entry->reason,
+                    'recorded_at' => $entry->recorded_at->toISOString(),
+                ])->values(),
             'approvals' => ControlledRevisionApproval::query()->whereIn('revision_id', $model->revisions()->select('id'))->orderBy('id')
                 ->get(['id', 'revision_id', 'actor_id', 'decision', 'document_version', 'comments', 'snapshot', 'recorded_at'])]);
     }
@@ -116,6 +154,11 @@ class ControlledDocumentController extends Controller
     public function recordReview(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource
     {
         return new ControlledDocumentResource($manager->recordReview($request->user(), $request->documentScope(), $record, $revision, $request->documentData()));
+    }
+
+    public function adjustReviewDate(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource
+    {
+        return new ControlledDocumentResource($manager->adjustReviewDate($request->user(), $request->documentScope(), $record, $revision, $request->documentData()));
     }
 
     public function recordApproval(ControlledDocumentRequest $request, string $record, string $revision, ManageControlledDocuments $manager): ControlledDocumentResource

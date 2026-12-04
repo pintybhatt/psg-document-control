@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\ControlledDocument;
 use App\Models\ControlledDocumentAudit;
 use App\Models\ControlledDocumentReview;
+use App\Models\ControlledDocumentReviewAdjustment;
 use App\Models\ControlledRevision;
 use App\Models\ControlledRevisionApproval;
 use App\Models\DocumentSecurityAudit;
@@ -17,6 +18,7 @@ use App\Models\RegisterConfiguration;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -88,6 +90,63 @@ class ManageControlledDocuments
     {
         return ControlledDocument::query()->where('scope_id', $scope->authorizationScope()->id)
             ->whereHas('profile', fn (Builder $query): Builder => $query->where('company_id', $scope->companyId)->where('site_id', $scope->siteId)->where('department_id', $scope->departmentId));
+    }
+
+    /** @return list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> */
+    public function authorizedListingContexts(User $actor, int $companyId, int $siteId, ?int $departmentId, bool $allDepartments): array
+    {
+        if (! $allDepartments) {
+            $scope = new DocumentScope($companyId, $siteId, $departmentId);
+            $this->authorizeContext($actor, $scope);
+
+            return [[
+                'company_id' => $companyId,
+                'site_id' => $siteId,
+                'department_id' => $departmentId,
+                'scope_id' => (int) $scope->authorizationScope()->id,
+            ]];
+        }
+
+        $contexts = app(CorrespondenceContexts::class)->forUser($actor, [
+            'company_id' => $companyId,
+            'site_id' => $siteId,
+            'all_departments' => 1,
+        ]);
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = AuthorizationScope::context('site', $companyId, $siteId)->id;
+        abort_if($scopeId === null, 403, 'rbacForbidden');
+
+        return array_map(fn (array $context): array => [
+            'company_id' => (int) $context['company_id'],
+            'site_id' => (int) $context['site_id'],
+            'department_id' => $context['department_id'] === null ? null : (int) $context['department_id'],
+            'scope_id' => (int) $scopeId,
+        ], $contexts);
+    }
+
+    /** @param list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> $contexts
+     * @return Builder<ControlledDocument>
+     */
+    public function listingQuery(User $actor, array $contexts): Builder
+    {
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = $contexts[0]['scope_id'];
+        $visibleProfiles = app(SearchDocuments::class)->visibleProfilesForContexts($actor, $contexts, DocumentResourceType::Controlled);
+
+        return ControlledDocument::query()
+            ->select('controlled_documents.*')
+            ->leftJoin('controlled_revisions as authoritative_rev', function (JoinClause $join): void {
+                $join->on('authoritative_rev.id', '=', 'controlled_documents.current_revision_id')
+                    ->where('controlled_documents.status', 'current')
+                    ->whereNotNull('authoritative_rev.released_at');
+            })
+            ->selectRaw(DocumentReview::effectiveReviewDateSql('authoritative_rev').' as effective_review_date')
+            ->selectRaw("EXISTS(SELECT 1 FROM xppl_numbering_allocations a JOIN issued_document_numbers i ON i.id = a.issuance_id WHERE i.record_type = 'controlled' AND i.record_key = CAST(controlled_documents.id AS CHAR)) as xppl_allocated")
+            ->where('controlled_documents.scope_id', $scopeId)
+            ->whereIn('controlled_documents.profile_id', $visibleProfiles->select('id'))
+            ->with(['profile.department', 'type.category', 'revisions.owner', 'revisions.custodian', 'currentRevision']);
     }
 
     public function canRead(User $actor, ControlledDocument $record): bool
@@ -242,6 +301,7 @@ class ManageControlledDocuments
                     $record->document_code = $number;
                 }
                 $record->fill(['internal_number' => $number, 'registered_at' => now(), 'registered_by' => $actor->id]);
+                $record->retention_snapshot = DocumentRetention::capture($record);
                 $this->touch($record, $actor);
                 $this->audit($actor, $record, null, 'registered', null, $automatic ? ['document_code', 'internal_number', 'registered_at', 'registered_by'] : ['internal_number', 'registered_at', 'registered_by']);
 
@@ -375,13 +435,12 @@ class ManageControlledDocuments
                 throw ValidationException::withMessages(['controlled' => 'controlledReviewCurrentOnly']);
             }
             $type = DocumentType::query()->where('scope_id', $record->scope_id)->lockForUpdate()->findOrFail($record->type_id);
-            $previous = ControlledDocumentReview::query()->where('revision_id', $revision->id)->latest('id')->first();
-            $next = $previous?->next_review_date ?? $revision->review_date;
+            $next = DocumentReview::effectiveReviewDate($revision);
             $timestamp = now();
             $calculate = $validated['outcome'] === 'no_changes_required' && $type->review_enabled && $type->effectiveFor($register)
                 && $type->review_baseline === 'completion_date' && $type->review_interval_months >= 1 && $type->review_interval_months <= 1200;
             if ($calculate) {
-                $next = $timestamp->copy()->addMonthsNoOverflow($type->review_interval_months);
+                $next = DocumentReview::nextDateFromCompletion($timestamp, $type->review_interval_months);
             }
             $entry = new ControlledDocumentReview(['revision_id' => $revision->id, 'actor_id' => $actor->id,
                 'document_version' => $record->lock_version, 'outcome' => $validated['outcome'], 'comments' => $validated['comments'] ?? null,
@@ -390,6 +449,55 @@ class ManageControlledDocuments
             $this->persist($entry);
             $this->touch($record, $actor);
             $this->audit($actor, $record, $revision, 'review_completed', $entry->comments, ['review:'.$entry->id]);
+
+            return $record->refresh();
+        }, 1);
+    }
+
+    /** Adjust the scheduled next review due date for the current released revision without recording a completed review or creating a new revision.
+     * @param  array<string, mixed>  $data
+     */
+    public function adjustReviewDate(User $actor, DocumentScope $scope, string $id, string $revisionId, array $data): ControlledDocument
+    {
+        return DB::transaction(function () use ($actor, $scope, $id, $revisionId, $data): ControlledDocument {
+            $this->lockRegister($scope);
+            $this->authorizeContext($actor, $scope, 'controlled.reviews.record');
+            $record = $this->find($actor, $scope, $id, true);
+            $this->rejectUnknown($data, ['lock_version', 'new_review_date', 'reason']);
+            if (isset($data['reason']) && is_string($data['reason'])) {
+                $data['reason'] = trim($data['reason']);
+            }
+            $validated = Validator::make($data, [
+                'new_review_date' => ['required', 'date_format:Y-m-d'],
+                'reason' => ['required', 'string', 'min:1', 'max:5000'],
+            ], $this->messages())->validate();
+            $this->version($record, $data);
+            $revision = $record->revisions()->whereKey($revisionId)->lockForUpdate()->firstOrFail();
+            if ($record->status !== 'current' || $record->current_revision_id !== $revision->id || $revision->released_at === null) {
+                throw ValidationException::withMessages(['controlled' => 'controlledReviewCurrentOnly']);
+            }
+            $previous = DocumentReview::effectiveReviewDate($revision);
+            if ($previous === null) {
+                throw ValidationException::withMessages(['controlled' => 'controlledReviewAdjustmentUnavailable']);
+            }
+            if ($validated['new_review_date'] < $revision->effective_date->format('Y-m-d')) {
+                throw ValidationException::withMessages(['new_review_date' => 'controlledReviewDateBeforeEffective']);
+            }
+            if ($validated['new_review_date'] === $previous->toDateString()) {
+                throw ValidationException::withMessages(['new_review_date' => 'controlledReviewDateUnchanged']);
+            }
+            $entry = new ControlledDocumentReviewAdjustment([
+                'revision_id' => $revision->id,
+                'actor_id' => $actor->id,
+                'document_version' => $record->lock_version,
+                'previous_review_date' => $previous->toDateString(),
+                'new_review_date' => $validated['new_review_date'],
+                'reason' => $validated['reason'],
+                'recorded_at' => now(),
+            ]);
+            $this->persist($entry);
+            $this->touch($record, $actor);
+            $this->audit($actor, $record, $revision, 'review_date_adjusted', $entry->reason, ['review_adjustment:'.$entry->id]);
 
             return $record->refresh();
         }, 1);

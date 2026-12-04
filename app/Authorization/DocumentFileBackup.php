@@ -3,6 +3,7 @@
 namespace App\Authorization;
 
 use App\Models\AttachmentVersion;
+use App\Models\DocumentTemplateFile;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
@@ -20,6 +21,15 @@ class DocumentFileBackup
             $checked++;
             try {
                 fclose($this->files->verifiedStream($version));
+            } catch (Throwable) {
+                $failed++;
+            }
+        }
+
+        foreach (DocumentTemplateFile::query()->orderBy('id')->lazy() as $file) {
+            $checked++;
+            try {
+                fclose($this->files->verifiedTemplateStream($file));
             } catch (Throwable) {
                 $failed++;
             }
@@ -60,11 +70,32 @@ class DocumentFileBackup
                 }
                 $manifest[] = $version->only(['id', 'attachment_id', 'version', 'size', 'sha256']);
             }
-            if (! $archive->addFromString('manifest.json', json_encode(['format' => 1, 'created_at' => now()->toISOString(), 'versions' => $manifest], JSON_THROW_ON_ERROR)) || ! $archive->close()) {
+            $templates = [];
+            foreach (DocumentTemplateFile::query()->orderBy('id')->lazy() as $file) {
+                $stream = $this->files->verifiedTemplateStream($file);
+                try {
+                    $bytes = stream_get_contents($stream);
+                } finally {
+                    fclose($stream);
+                }
+
+                if (! $archive->addFromString($this->files->templateKey($file->id), $bytes)) {
+                    throw new RuntimeException('Cannot write template backup object.');
+                }
+
+                $templates[] = $file->only(['id', 'scope_id', 'size', 'sha256']);
+            }
+
+            if (! $archive->addFromString('manifest.json', json_encode([
+                'format' => 1,
+                'created_at' => now()->toISOString(),
+                'versions' => $manifest,
+                'template_files' => $templates,
+            ], JSON_THROW_ON_ERROR)) || ! $archive->close()) {
                 throw new RuntimeException('Cannot finalize backup.');
             }
 
-            return count($manifest);
+            return count($manifest) + count($templates);
         } catch (Throwable $failure) {
             @$archive->close();
             @unlink($destination);
@@ -81,14 +112,16 @@ class DocumentFileBackup
         }
         $restored = 0;
         try {
-            foreach (AttachmentVersion::query()->orderBy('id')->lazy() as $version) {
+            foreach ($this->restorableFiles() as $version) {
                 try {
-                    fclose($this->files->verifiedStream($version));
+                    fclose($this->verifiedFile($version));
 
                     continue;
                 } catch (Throwable) {
                 }
-                $key = $this->files->key($version->id);
+                $key = $version instanceof DocumentTemplateFile
+                    ? $this->files->templateKey($version->id)
+                    : $this->files->key($version->id);
                 $entry = $archive->statName($key);
                 if (! $entry || $entry['size'] !== $version->size) {
                     throw new RuntimeException('Backup does not contain the required file version.');
@@ -114,7 +147,7 @@ class DocumentFileBackup
                     fclose($stream);
                     fclose($temporary);
                 }
-                fclose($this->files->verifiedStream($version));
+                fclose($this->verifiedFile($version));
                 $restored++;
             }
 
@@ -122,5 +155,20 @@ class DocumentFileBackup
         } finally {
             $archive->close();
         }
+    }
+
+    /** @return iterable<AttachmentVersion|DocumentTemplateFile> */
+    private function restorableFiles(): iterable
+    {
+        yield from AttachmentVersion::query()->orderBy('id')->lazy();
+        yield from DocumentTemplateFile::query()->orderBy('id')->lazy();
+    }
+
+    /** @return resource */
+    private function verifiedFile(AttachmentVersion|DocumentTemplateFile $file): mixed
+    {
+        return $file instanceof DocumentTemplateFile
+            ? $this->files->verifiedTemplateStream($file)
+            : $this->files->verifiedStream($file);
     }
 }

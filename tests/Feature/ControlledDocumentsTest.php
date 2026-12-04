@@ -451,4 +451,184 @@ class ControlledDocumentsTest extends TestCase
         $this->getJson($this->url().'&status=unknown')->assertUnprocessable();
         $this->assertDatabaseCount('controlled_documents', 0);
     }
+
+    public function test_all_authorized_departments_listing_respects_department_site_wide_company_confidentiality_and_membership_boundaries(): void
+    {
+        $this->fixture();
+        $site = $this->scope->site;
+        $it = Department::factory()->for($site)->create(['code' => 'IT', 'name_en' => 'IT Department', 'name_lo' => 'ພະແນກໄອທີ']);
+        $adm = Department::factory()->for($site)->create(['code' => 'ADM', 'name_en' => 'Administration', 'name_lo' => 'ພະແນກບໍລິຫານ']);
+        $this->actor->memberships()->sole()->update(['all_departments' => true]);
+        $this->grant($this->actor, $this->scope, ['controlled.reviews.record']);
+
+        $siteWideDoc = $this->postJson($this->url(), array_replace($this->payload(), ['document_code' => 'XPPL-SITE-001']))->assertCreated()->json('data');
+        $itUrl = $this->url().'&department_id='.$it->id;
+        $admUrl = $this->url().'&department_id='.$adm->id;
+        $itDoc = $this->postJson($itUrl, array_replace($this->payload(), ['document_code' => 'XPPL-IT-SOP-0001', 'title_en' => 'IT Backup Procedure']))->assertCreated()->json('data');
+        $admDoc = $this->postJson($admUrl, array_replace($this->payload(), ['document_code' => 'XPPL-ADM-SOP-0001', 'title_en' => 'Admin SOP']))->assertCreated()->json('data');
+
+        // Create a highly confidential IT document via System Administrator so we can test confidentiality filtering.
+        $admin = User::factory()->create();
+        UserRoleAssignment::query()->create(['user_id' => $admin->id, 'role_id' => Role::query()->where('code', Role::SYSTEM_ADMINISTRATOR_CODE)->value('id'), 'scope_id' => AuthorizationScope::context('global')->id, 'active' => true]);
+        $this->signIn($admin);
+        $secretItDoc = $this->postJson($itUrl, array_replace($this->payload(), ['document_code' => 'XPPL-IT-SEC-0001', 'classification' => 'highly_confidential', 'title_en' => 'Restricted IT SOP']))->assertCreated()->json('data');
+
+        // Create a controlled document in another company/site to verify strict company/site isolation.
+        $foreignSite = Site::factory()->create();
+        $foreignScope = AuthorizationScope::context('site', $foreignSite->company_id, $foreignSite->id)->persist();
+        $foreignRegister = RegisterConfiguration::factory()->create(['scope_id' => $foreignScope->id, 'register_key' => 'controlled']);
+        $foreignCategory = DocumentCategory::factory()->create(['scope_id' => $foreignScope->id]);
+        $foreignType = DocumentType::factory()->create(['scope_id' => $foreignScope->id, 'category_id' => $foreignCategory->id]);
+        $foreignType->registers()->attach($foreignRegister->id, ['scope_id' => $foreignScope->id]);
+        OrganizationMembership::factory()->for($admin)->atSite($foreignSite)->create();
+        $foreignUrl = '/api/v1/controlled-documents?'.http_build_query(['company_id' => $foreignSite->company_id, 'site_id' => $foreignSite->id]);
+        $this->postJson($foreignUrl, array_replace($this->payload(), ['document_code' => 'FOREIGN-001', 'type_id' => $foreignType->id, 'owner_id' => $admin->id, 'custodian_id' => $admin->id]))->assertCreated();
+
+        // Actor with all_departments=true sees site-wide + IT + ADM normal docs, excludes restricted and foreign-site docs.
+        $this->signIn($this->actor);
+        $allUrl = $this->url().'&all_departments=1';
+        $all = $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 3)->assertDontSee('XPPL-IT-SEC-0001')->assertDontSee('FOREIGN-001')->json('data');
+        $this->assertEqualsCanonicalizing([$siteWideDoc['id'], $itDoc['id'], $admDoc['id']], array_column($all, 'id'));
+        $byId = collect($all)->keyBy('id');
+        $this->assertNull($byId[$siteWideDoc['id']]['department']);
+        $this->assertSame('IT Department', $byId[$itDoc['id']]['department']['name_en']);
+        $this->assertSame('ພະແນກໄອທີ', $byId[$itDoc['id']]['department']['name_lo']);
+
+        // Site-wide-only selection excludes department-owned documents.
+        $siteOnly = $this->getJson($this->url())->assertOk()->assertJsonPath('meta.total', 1)->json('data');
+        $this->assertSame([$siteWideDoc['id']], array_column($siteOnly, 'id'));
+
+        // Specific department selection returns only that department's documents.
+        $itOnly = $this->getJson($itUrl)->assertOk()->assertJsonPath('meta.total', 1)->json('data');
+        $this->assertSame([$itDoc['id']], array_column($itOnly, 'id'));
+
+        // Opening document detail requires its actual authorized department context.
+        $this->getJson($this->url('/'.$itDoc['id']))->assertNotFound();
+        $this->getJson($this->url('/'.$itDoc['id']).'&department_id='.$it->id)->assertOk()->assertJsonPath('data.id', $itDoc['id']);
+
+        // Mutations and contradictory scope parameters reject the all_departments viewing sentinel.
+        $this->getJson($allUrl.'&department_id='.$it->id)->assertUnprocessable()->assertJsonValidationErrors('department_id');
+        $this->getJson($this->url('/'.$itDoc['id']).'&all_departments=1')->assertUnprocessable()->assertJsonValidationErrors('all_departments');
+        $this->postJson($allUrl, array_replace($this->payload(), ['document_code' => 'XPPL-SENTINEL-001']))->assertUnprocessable()->assertJsonValidationErrors('all_departments');
+
+        // Department-restricted user cannot broaden access using all_departments=1.
+        $itUser = User::factory()->create();
+        OrganizationMembership::factory()->for($itUser)->inDepartment($it)->create();
+        $this->grant($itUser, $this->scope, ['documents.metadata.view']);
+        $this->signIn($itUser);
+        $itUserRows = $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->assertDontSee('XPPL-ADM-SOP-0001')->assertDontSee('XPPL-SITE-001')->assertDontSee('XPPL-IT-SEC-0001')->json('data');
+        $this->assertSame([$itDoc['id']], array_column($itUserRows, 'id'));
+
+        // Granting clearance + metadata grant exposes the restricted IT document in all_departments=1.
+        $secretProfile = ControlledDocument::findOrFail($secretItDoc['id'])->profile;
+        ConfidentialityClearance::factory()->forProfile($secretProfile)->create(['user_id' => $itUser->id]);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->assertDontSee('XPPL-IT-SEC-0001');
+        DocumentAccessGrant::factory()->create(['profile_id' => $secretProfile->id, 'user_id' => $itUser->id, 'operation' => 'metadata']);
+        $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 2)->assertSee('XPPL-IT-SEC-0001');
+
+        // Cross-site request with all_departments=1 is forbidden.
+        $this->getJson($foreignUrl.'&all_departments=1')->assertForbidden();
+
+        // Site-wide-only user (all_departments=false) cannot see department-owned documents via all_departments=1.
+        $siteUser = User::factory()->create();
+        OrganizationMembership::factory()->for($siteUser)->atSite($site)->create();
+        $this->grant($siteUser, $this->scope, ['documents.metadata.view']);
+        $this->signIn($siteUser);
+        $siteUserRows = $this->getJson($allUrl)->assertOk()->assertJsonPath('meta.total', 1)->json('data');
+        $this->assertSame([$siteWideDoc['id']], array_column($siteUserRows, 'id'));
+
+        // Revoked / inactive membership is rejected on all_departments=1.
+        $siteUser->memberships()->sole()->update(['active' => false]);
+        $this->getJson($allUrl)->assertForbidden();
+    }
+
+    public function test_document_code_sort_uses_numeric_suffixes_for_unpadded_codes(): void
+    {
+        $this->fixture();
+        $codeTen = $this->postJson($this->url(), array_replace($this->payload(), ['document_code' => 'TEST-SOP-10']))->assertCreated()->json('data.id');
+        $codeTwo = $this->postJson($this->url(), array_replace($this->payload(), ['document_code' => 'TEST-SOP-2']))->assertCreated()->json('data.id');
+
+        $url = $this->url().'&sort_by=document_code&sort_direction=';
+        $this->getJson($url.'asc')->assertOk()->assertJsonPath('data.0.id', $codeTwo)->assertJsonPath('data.1.id', $codeTen);
+        $this->getJson($url.'desc')->assertOk()->assertJsonPath('data.0.id', $codeTen)->assertJsonPath('data.1.id', $codeTwo);
+    }
+
+    public function test_all_authorized_departments_listing_supports_filters_pagination_and_effective_review_dates(): void
+    {
+        $this->fixture();
+        $site = $this->scope->site;
+        $it = Department::factory()->for($site)->create(['code' => 'IT', 'name_en' => 'IT Department', 'name_lo' => 'ພະແນກໄອທີ']);
+        $adm = Department::factory()->for($site)->create(['code' => 'ADM', 'name_en' => 'Administration', 'name_lo' => 'ພະແນກບໍລິຫານ']);
+        $this->actor->memberships()->sole()->update(['all_departments' => true]);
+        $this->grant($this->actor, $this->scope, ['controlled.reviews.record']);
+
+        $register = RegisterConfiguration::query()->where('scope_id', $this->scope->id)->where('register_key', 'controlled')->sole();
+        $secondType = DocumentType::factory()->create([
+            'scope_id' => $this->scope->id, 'category_id' => $this->type->category_id,
+            'review_enabled' => true, 'review_interval_months' => 6, 'review_baseline' => 'completion_date',
+        ]);
+        $secondType->registers()->attach($register->id, ['scope_id' => $this->scope->id]);
+
+        $itQuery = '&department_id='.$it->id;
+        $admQuery = '&department_id='.$adm->id;
+
+        // 1. Draft IT doc with draft review_date must NOT expose an authoritative effective_review_date.
+        $draftIt = $this->postJson($this->url().$itQuery, array_replace($this->payload(), [
+            'document_code' => 'XPPL-IT-DRAFT-001', 'title_en' => 'Draft IT Guide', 'title_lo' => 'ຄູ່ມືໄອທີຮ່າງ', 'review_date' => '2027-10-26',
+        ]))->assertCreated()->json('data');
+
+        // 2. Released ADM doc using secondType, then review completed + due date adjusted.
+        $releasedAdm = $this->postJson($this->url().$admQuery, array_replace($this->payload(), [
+            'document_code' => 'XPPL-ADM-SOP-0001', 'type_id' => $secondType->id, 'title_en' => 'Admin Control Procedure', 'title_lo' => 'ລະບຽບຄວບຄຸມບໍລິຫານ', 'review_date' => '2027-01-15',
+        ]))->assertCreated()->json('data');
+        $releasedAdm = $this->postJson($this->url('/'.$releasedAdm['id'].'/register').$admQuery, ['lock_version' => $releasedAdm['lock_version']])->assertOk()->json('data');
+        $releasedAdm = $this->postJson($this->url('/'.$releasedAdm['id'].'/release').$admQuery, [
+            'lock_version' => $releasedAdm['lock_version'], 'revision_id' => $releasedAdm['revisions'][0]['id'], 'reason' => 'Initial release',
+        ])->assertOk()->json('data');
+
+        // 3. Released IT doc with original revision review_date only.
+        $releasedIt = $this->postJson($this->url().$itQuery, array_replace($this->payload(), [
+            'document_code' => 'XPPL-IT-SOP-0001', 'title_en' => 'IT Backup Procedure', 'title_lo' => 'ລະບຽບສຳຮອງຂໍ້ມູນ', 'review_date' => '2027-08-20',
+        ]))->assertCreated()->json('data');
+        $releasedIt = $this->postJson($this->url('/'.$releasedIt['id'].'/register').$itQuery, ['lock_version' => $releasedIt['lock_version']])->assertOk()->json('data');
+        $releasedIt = $this->postJson($this->url('/'.$releasedIt['id'].'/release').$itQuery, [
+            'lock_version' => $releasedIt['lock_version'], 'revision_id' => $releasedIt['revisions'][0]['id'], 'reason' => 'Initial release',
+        ])->assertOk()->json('data');
+
+        // Complete a review and then apply a controlled review due date adjustment on releasedAdm.
+        $releasedAdm = $this->postJson($this->url('/'.$releasedAdm['id'].'/revisions/'.$releasedAdm['current_revision_id'].'/reviews').$admQuery, [
+            'lock_version' => $releasedAdm['lock_version'], 'outcome' => 'no_changes_required', 'comments' => 'Periodic review done',
+        ])->assertOk()->json('data');
+        $releasedAdm = $this->postJson($this->url('/'.$releasedAdm['id'].'/revisions/'.$releasedAdm['current_revision_id'].'/review-date-adjustments').$admQuery, [
+            'lock_version' => $releasedAdm['lock_version'], 'new_review_date' => '2028-02-29', 'reason' => 'Aligned with management audit',
+        ])->assertOk()->json('data');
+
+        $allUrl = $this->url().'&all_departments=1';
+
+        // Server-side pagination across authorized departments returns exact totals and no duplicate rows.
+        $page1 = $this->getJson($allUrl.'&per_page=2&page=1')->assertOk()->assertJsonPath('meta.total', 3)->assertJsonPath('meta.current_page', 1)->assertJsonCount(2, 'data')->json('data');
+        $page2 = $this->getJson($allUrl.'&per_page=2&page=2')->assertOk()->assertJsonPath('meta.total', 3)->assertJsonPath('meta.current_page', 2)->assertJsonCount(1, 'data')->json('data');
+        $combinedIds = [...array_column($page1, 'id'), ...array_column($page2, 'id')];
+        $this->assertCount(3, array_unique($combinedIds));
+
+        $byId = collect([...$page1, ...$page2])->keyBy('id');
+        $this->assertNull($byId[$draftIt['id']]['effective_review_date']);
+        $this->assertSame('2027-08-20', $byId[$releasedIt['id']]['effective_review_date']);
+        $this->assertSame('2028-02-29', $byId[$releasedAdm['id']]['effective_review_date']);
+        $this->getJson($allUrl.'&sort_by=effective_review_date&sort_direction=asc&per_page=1')->assertOk()
+            ->assertJsonPath('meta.total', 3)->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=effective_review_date&sort_direction=desc')->assertOk()
+            ->assertJsonPath('data.0.id', $releasedAdm['id'])->assertJsonPath('data.1.id', $releasedIt['id'])->assertJsonPath('data.2.id', $draftIt['id']);
+        $this->getJson($allUrl.'&sort_by=title&sort_direction=asc&language=en')->assertOk()->assertJsonPath('data.0.id', $releasedAdm['id']);
+        $this->getJson($allUrl.'&sort_by=revision&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=document_code&sort_direction=desc')->assertOk()->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&sort_by=department&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $releasedAdm['id']);
+        $this->getJson($allUrl.'&sort_by=status&sort_direction=asc')->assertOk()->assertJsonPath('data.0.id', $draftIt['id']);
+        $this->getJson($allUrl.'&sort_by=review_date&sort_direction=asc')->assertUnprocessable()->assertJsonValidationErrors('sort_by');
+
+        // Search, status, and type_id filters work across authorized departments.
+        $this->getJson($allUrl.'&search='.urlencode('ສຳຮອງຂໍ້ມູນ'))->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $releasedIt['id']);
+        $this->getJson($allUrl.'&status=current')->assertOk()->assertJsonPath('meta.total', 2);
+        $this->getJson($allUrl.'&type_id='.$secondType->id)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $releasedAdm['id']);
+    }
 }

@@ -264,8 +264,10 @@ describe('outgoing correspondence', () => {
         const wrapper = mount(OutgoingPage, { props: { endpoints: { endpoint: '/outgoing', contexts: '/outgoing/contexts' }, csrfToken: 'sample-csrf' }, global: { plugins: [createLocalization()] } });
         await flushPromises();
 
+        expect(wrapper.get('[data-more-filters]').attributes('open')).toBeUndefined();
         expect(wrapper.get('label[for="outgoing-context"]').text()).toBe(en.outgoingIssuingDepartment);
-        expect(wrapper.findAll('#outgoing-context option').map(option => option.text())).toEqual(['Engineering', 'Administration', en.siteWideDepartment]);
+        expect(wrapper.get('#outgoing-context').element.value).toBe('all');
+        expect(wrapper.findAll('#outgoing-context option').map(option => option.text())).toEqual([en.reportAllUnits, 'Engineering', 'Administration', en.siteWideDepartment]);
         await button(wrapper, en.outgoingCreate).trigger('click');
         expect(wrapper.find('#outgoing-context').exists()).toBe(false);
         expect(wrapper.findAll('#outgoing-department option').map(option => option.text())).toEqual(['Engineering', 'Administration', en.siteWideDepartment]);
@@ -313,5 +315,132 @@ describe('outgoing correspondence', () => {
         expect(wrapper.text()).toContain(en.rbacRequestFailed);
         expect(wrapper.text()).not.toContain(en.uiEmpty);
         expect(wrapper.findAll('tbody tr')).toHaveLength(1);
+    });
+    it('defaults to all authorized departments, keeps issuing department in collapsed More filters with active badge, aligns columns, uses applied filters for exports, opens concrete detail, and resets on workspace switch', async () => {
+        const siteWide = { ...scope, key: '7:site', department_id: null, department: null };
+        const itDept = { ...scope, key: '7:15', department_id: 15, department: { id: 15, code: 'IT', name_en: 'IT Department', name_lo: 'ພະແນກໄອທີ' } };
+        const engDept = { ...scope, key: '7:12', department_id: 12, department: { id: 12, code: 'ENG', name_en: 'Engineering', name_lo: 'ວິສະວະກຳ' } };
+        const listRecords = [
+            { ...draft, id: 301, official_number: 'XPPL-IT-LTR-26-0001', internal_number: 'OUT/2026/0001', company_id: 4, site_id: 7, department_id: 15, department: itDept.department, subject: 'IT Official Notice', status: 'registered', operations: { status: 'dispatched', revision: 1 } },
+            { ...draft, id: 302, official_number: null, internal_number: null, company_id: 4, site_id: 7, department_id: null, department: null, subject: 'Site-wide Outgoing Draft', status: 'draft' },
+        ];
+        const fetch = vi.fn(async (url) => {
+            const parsed = new URL(url, 'http://localhost');
+            const path = parsed.pathname;
+            if (path.endsWith('/contexts')) { return response({ data: [siteWide, itDept, engDept].map(item => ({ ...item, company: { name_en: 'XPPL', name_lo: 'XPPL' }, site: { name_en: 'Head Office', name_lo: 'ສຳນັກງານໃຫຍ່' } })) }); }
+            if (path.endsWith('/lookups')) { return response({ data: [type], automatic_numbering: false }); }
+            if (path === '/outgoing') {
+                const dept = parsed.searchParams.get('department_id');
+                const filtered = parsed.searchParams.get('all_departments') === '1'
+                    ? listRecords
+                    : listRecords.filter(item => String(item.department_id ?? '') === String(dept ?? ''));
+                return response({ data: filtered, meta: { total: filtered.length, current_page: Number(parsed.searchParams.get('page') ?? 1), per_page: 10 } });
+            }
+            const record = listRecords.find(item => path.endsWith(`/${item.id}`)) ?? listRecords[0];
+            return response({ data: record, audits: [] });
+        });
+        vi.stubGlobal('fetch', fetch);
+
+        const wrapper = mount({ components: { OutgoingPage, LanguageSwitcher }, template: '<div><LanguageSwitcher /><OutgoingPage :endpoints="{ endpoint: \'/outgoing\', contexts: \'/outgoing/contexts\' }" csrf-token="sample-csrf" /></div>' }, { attachTo: document.body, global: { plugins: [createLocalization()] } });
+        await flushPromises();
+
+        expect(wrapper.get('[data-more-filters]').attributes('open')).toBeUndefined();
+        expect(wrapper.get('#outgoing-context').element.value).toBe('all');
+        expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
+        expect(wrapper.findAll('#outgoing-filter-status option')[0].text()).toBe(en.outgoingAllStatuses);
+        expect(wrapper.findAll('#outgoing-filter-type option')[0].text()).toBe(en.controlledAllTypes);
+        expect(fetch.mock.calls.some(([url]) => {
+            const u = new URL(url, 'http://localhost');
+            return u.pathname === '/outgoing' && u.searchParams.get('all_departments') === '1' && !u.searchParams.has('department_id');
+        })).toBe(true);
+        expect(wrapper.text()).toContain('XPPL-IT-LTR-26-0001');
+        expect(wrapper.text()).toContain('OUT/2026/0001');
+        expect(wrapper.text()).toContain('IT Department');
+        expect(wrapper.text()).toContain(en.siteWideDepartment);
+        expect(wrapper.text()).toContain('Example recipient');
+
+        // Verify consistent column alignment.
+        const headers = wrapper.findAll('thead th');
+        const firstRowCells = wrapper.findAll('tbody tr')[0].findAll('td');
+        expect(headers[0].classes()).not.toContain('text-center');
+        expect(headers[4].classes()).toContain('text-center');
+        expect(headers[5].classes()).toContain('text-center');
+        expect(headers[6].classes()).toContain('text-center');
+        expect(firstRowCells[4].classes()).toContain('text-center');
+        expect(firstRowCells[5].classes()).toContain('text-center');
+        expect(firstRowCells[6].classes()).toContain('text-center');
+
+        // Unapplied filter changes do NOT mutate export URLs until Apply filters is submitted.
+        expect(wrapper.get('a[href*="/export"]').attributes('href')).toContain('all_departments=1');
+        await wrapper.get('#outgoing-context').setValue('7:15');
+        await wrapper.get('#outgoing-search').setValue('Notice');
+        await wrapper.get('#outgoing-filter-status').setValue('dispatched');
+        await wrapper.get('#outgoing-filter-type').setValue('9');
+        expect(wrapper.get('a[href*="/export"]').attributes('href')).toContain('all_departments=1');
+        expect(wrapper.get('a[href*="/export"]').attributes('href')).not.toContain('search=Notice');
+
+        await wrapper.get('form').trigger('submit'); await flushPromises();
+        const exportHref = wrapper.get('a[href*="/export"]').attributes('href');
+        expect(exportHref).toContain('department_id=15');
+        expect(exportHref).toContain('filter_status=dispatched');
+        expect(exportHref).toContain('type_id=9');
+        expect(exportHref).toContain('search=Notice');
+        expect(exportHref).not.toContain('all_departments=1');
+        expect(wrapper.get('[data-active-filters]').text()).toContain('IT Department');
+
+        // Opening detail uses the record's concrete department scope and Back restores applied filters.
+        await show(wrapper);
+        const detailCall = fetch.mock.calls.find(([url]) => new URL(url, 'http://localhost').pathname === '/outgoing/301');
+        const detailUrl = new URL(detailCall[0], 'http://localhost');
+        expect(detailUrl.searchParams.get('department_id')).toBe('15');
+        expect(detailUrl.searchParams.has('all_departments')).toBe(false);
+
+        await wrapper.get('[data-page-back]').trigger('click'); await flushPromises();
+        expect(wrapper.get('#outgoing-context').element.value).toBe('7:15');
+        expect(wrapper.get('#outgoing-search').element.value).toBe('Notice');
+        expect(wrapper.get('#outgoing-filter-status').element.value).toBe('dispatched');
+        expect(wrapper.get('#outgoing-filter-type').element.value).toBe('9');
+        expect(wrapper.get('[data-active-filters]').text()).toContain('IT Department');
+
+        // Reset filters returns to default All authorized departments and updates export URL.
+        await wrapper.get('#outgoing-reset-filters').trigger('click'); await flushPromises();
+        expect(wrapper.get('#outgoing-context').element.value).toBe('all');
+        expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
+        expect(wrapper.get('a[href*="/export"]').attributes('href')).toContain('all_departments=1');
+        expect(wrapper.get('a[href*="/export"]').attributes('href')).not.toContain('search=Notice');
+
+        // Lao localization translates unified register controls and department names.
+        await wrapper.get('[data-language-switcher] input[value="lo"]').setValue(true);
+        expect(wrapper.findAll('#outgoing-context option')[0].text()).toBe(lo.reportAllUnits);
+        expect(wrapper.findAll('#outgoing-filter-status option')[0].text()).toBe(lo.outgoingAllStatuses);
+        expect(wrapper.findAll('#outgoing-filter-type option')[0].text()).toBe(lo.controlledAllTypes);
+        expect(wrapper.get('#outgoing-reset-filters').text()).toBe(lo.controlledResetFilters);
+        expect(wrapper.text()).toContain('ພະແນກໄອທີ');
+    });
+    it('resets stale department and register filters when switching workspaces', async () => {
+        const siteA = { ...scope, key: '7:12', company_id: 4, site_id: 7, department_id: 12, department: { id: 12, name_en: 'Engineering', name_lo: 'ວິສະວະກຳ' } };
+        const siteASiteWide = { ...scope, key: '7:site', company_id: 4, site_id: 7, department_id: null, department: null };
+        const siteB = { ...scope, key: '8:20', company_id: 4, site_id: 8, department_id: 20, department: { id: 20, name_en: 'Operations', name_lo: 'ປະຕິບັດການ' } };
+        const siteBSiteWide = { ...scope, key: '8:site', company_id: 4, site_id: 8, department_id: null, department: null };
+        const fetch = server({ contexts: [siteA, siteASiteWide, siteB, siteBSiteWide] });
+        const wrapper = mount({ components: { OutgoingCorrespondence }, props: { scope: Object, contexts: Array, departmentOptions: Array }, template: '<OutgoingCorrespondence :scope="scope" :contexts="contexts" :department-options="departmentOptions" endpoint="/outgoing" csrf-token="sample-csrf" />' }, {
+            props: { scope: siteA, contexts: [siteA, siteASiteWide], departmentOptions: [{ value: '7:12', label: 'Engineering' }, { value: '7:site', label: en.siteWideDepartment }] },
+            attachTo: document.body, global: { plugins: [createLocalization()] },
+        });
+        await flushPromises();
+        await wrapper.get('#outgoing-context').setValue('7:12');
+        await wrapper.get('#outgoing-search').setValue('Old query');
+        await wrapper.get('form').trigger('submit'); await flushPromises();
+        expect(wrapper.get('[data-active-filters]').text()).toContain('Engineering');
+
+        await wrapper.setProps({ scope: siteB, contexts: [siteB, siteBSiteWide], departmentOptions: [{ value: '8:20', label: 'Operations' }, { value: '8:site', label: en.siteWideDepartment }] });
+        await flushPromises();
+        expect(wrapper.get('#outgoing-context').element.value).toBe('all');
+        expect(wrapper.find('[data-active-filters]').exists()).toBe(false);
+        expect(wrapper.get('#outgoing-search').element.value).toBe('');
+        expect(fetch.mock.calls.some(([url]) => {
+            const u = new URL(url, 'http://localhost');
+            return u.pathname === '/outgoing' && u.searchParams.get('site_id') === '8' && u.searchParams.get('all_departments') === '1' && !u.searchParams.has('department_id');
+        })).toBe(true);
     });
 });

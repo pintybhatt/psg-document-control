@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import UiButton from './ui/UiButton.vue';
 import IconButton from './ui/IconButton.vue';
@@ -98,9 +99,10 @@ const canManage = computed(() => !revoked.value && props.scope.permissions.inclu
 const options = computed(() => [{ value: '', label: t('uiChoose') }, ...registers.value.map(row => ({ value: row.id, label: t(`masterRegister-${row.register_key}`), disabled: !row.active }))]);
 const purposes = computed(() => ['internal_register', 'official_outgoing'].map(value => ({ value, label: t(`numberingPurpose-${value}`), disabled: value === 'official_outgoing' && registers.value.find(row => row.id === Number(form.register_id))?.register_key !== 'outgoing' })));
 const policies = computed(() => ['annual', 'continuous'].map(value => ({ value, label: t(`numberingPolicy-${value}`) })));
-const columns = computed(() => [{ key: 'register_label', label: t('masterRegister') }, { key: 'purpose_label', label: t('numberingPurpose') }, { key: 'format_definition', label: t('adminNumberFormat') }, { key: 'policy_label', label: t('numberingPolicy') }, { key: 'status', label: t('uiStatus') }, { key: 'actions', label: t('rbacActions') }]);
+const { sort, sortParams, resetSort } = useTableSort();
+const columns = computed(() => [{ key: 'register_label', sortable: true, label: t('masterRegister') }, { key: 'purpose_label', sortable: true, label: t('numberingPurpose') }, { key: 'format_definition', label: t('adminNumberFormat') }, { key: 'policy_label', sortable: true, label: t('numberingPolicy') }, { key: 'status', align: 'center', label: t('uiStatus') }, { key: 'actions', align: 'center', label: t('rbacActions') }]);
 const displayRows = computed(() => rows.value.map(row => ({ ...row, register_label: t(`masterRegister-${row.register_key}`), purpose_label: t(`numberingPurpose-${row.purpose}`), prefix: row.configuration?.prefix ?? '—', example: row.configuration?.prefix?.startsWith('XPPL/DCMS/') ? t('adminSupportingSeries') : formatExample(row.configuration), format_definition: formatDefinition(row.configuration?.format), policy_label: t(`numberingPolicy-${row.reset_policy}`), status: t(!row.configuration?.active ? 'rbacInactive' : row.effective ? 'rbacActive' : 'masterBlocked') })));
-const historyColumns = computed(() => [{ key: 'version', label: t('numberingVersion') }, { key: 'format_definition', label: t('adminNumberFormat') }, { key: 'padding', label: t('numberingPadding') }, { key: 'status', label: t('uiStatus') }, { key: 'effective_at', label: t('numberingEffective') }, { key: 'created_by', label: t('numberingActor') }, { key: 'change_reason', label: t('numberingReason') }]);
+const historyColumns = computed(() => [{ key: 'version', align: 'center', label: t('numberingVersion') }, { key: 'format_definition', label: t('adminNumberFormat') }, { key: 'padding', type: 'number', label: t('numberingPadding') }, { key: 'status', align: 'center', label: t('uiStatus') }, { key: 'effective_at', align: 'center', label: t('numberingEffective') }, { key: 'created_by', label: t('numberingActor') }, { key: 'change_reason', label: t('numberingReason') }]);
 const historyRows = computed(() => history.value.map(row => ({ ...row, format_definition: formatDefinition(row.format), effective_at: formatDateTime(row.effective_at), status: t(row.active ? 'rbacActive' : 'rbacInactive') })));
 function formatExample(configuration) {
     if (!configuration) { return '—'; }
@@ -113,14 +115,14 @@ function formatExample(configuration) {
 function formatDefinition(format) { return format ? JSON.stringify(format, null, 2) : t('numberingLegacyFormat'); }
 function formatData() { return form.custom_format ? { pattern: form.pattern, ...Object.fromEntries(['company', 'department', 'document_type'].filter(key => form[key] !== '').map(key => [key, form[key]])) } : null; }
 function scopeData() { return { scope_type: props.scope.scope_type, company_id: props.scope.company_id, site_id: props.scope.site_id }; }
-function url(path = '', requestedPage = 1) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(), page: requestedPage, per_page: 10 }).filter(([, value]) => value !== null))}`; }
+function url(path = '', requestedPage = 1, extra = {}) { return `${props.endpoint}${path}?${new URLSearchParams(Object.entries({ ...scopeData(), page: requestedPage, per_page: 10, ...extra }).filter(([, value]) => value !== null))}`; }
 function fail(error) {
     if (error.name === 'AbortError') { return; }
     fields.value = error.fields ?? {};
     errorKey.value = Object.values(fields.value).flat().find(value => /^(rbac|numbering)/.test(value)) ?? error.message;
     if (!/^(rbac|numbering)/.test(errorKey.value)) { errorKey.value = 'rbacRequestFailed'; }
     if ([401, 403, 419].includes(error.status)) {
-        revoked.value = true; controller?.abort(); previewController?.abort(); historyController?.abort();
+        resetSort(); revoked.value = true; controller?.abort(); previewController?.abort(); historyController?.abort();
         xpplOptions.value = { departments: [], types: [], series: [], history: [], mappings: [] }; reconciliation.value = null;
         policyConfirmed.value = false;
         registerPolicyConfirmed.incoming = false; registerPolicyConfirmed.outgoing = false;
@@ -133,12 +135,13 @@ async function load() {
     const signal = controller.signal;
     loading.value = true;
     try {
-        const result = await request(url('', page.value), { signal });
+        const result = await request(url('', page.value, sortParams.value), { signal });
         if (!signal.aborted) { rows.value = result.data; total.value = result.meta.total; }
     } catch (error) { if (!signal.aborted) { fail(error); } }
     finally { if (!signal.aborted) { loading.value = false; } }
 }
 async function reset() {
+    resetSort();
     controller?.abort(); previewController?.abort(); historyController?.abort(); controller = new AbortController();
     const signal = controller.signal;
     revoked.value = false; rows.value = []; registers.value = []; editor.value = null; historySeries.value = null; history.value = []; preview.value = ''; fields.value = {}; errorKey.value = ''; confirmationOpen.value = false; page.value = 1; total.value = 0; previewLoading.value = false; historyLoading.value = false;
@@ -269,10 +272,10 @@ onBeforeUnmount(() => { controller?.abort(); previewController?.abort(); history
             <div class="mt-4 flex flex-col gap-5">
                 <p class="text-sm leading-7 text-slate-600">{{ t('numberingBoundary') }}</p>
                 <div v-if="canManage"><UiButton :disabled="loading || saving" @click="edit()">{{ t('numberingCreate') }}</UiButton></div>
-            <DataTable v-model:page="page" :rows="displayRows" :columns="columns" :caption="t('numberingTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="load">
+            <DataTable v-model:page="page" v-model:sort="sort" :rows="displayRows" :columns="columns" :caption="t('numberingTitle')" :loading="loading" server-side :total="total" :per-page="10" @change="load">
                 <template #cell-format_definition="{ row }"><span class="font-mono text-sm">{{ row.example }}</span><details class="mt-2 text-sm"><summary class="cursor-pointer text-teal-800">{{ t('adminTechnicalDetails') }}</summary><p class="mt-2 font-mono">{{ row.prefix }}</p><pre class="mt-2 whitespace-pre-wrap wrap-anywhere font-mono text-xs">{{ row.format_definition }}</pre></details></template>
                 <template #cell-status="{ row }"><StatusBadge :status="!row.configuration?.active ? 'inactive' : row.effective ? 'effective' : 'pending'" :label="row.status" /></template>
-                <template #cell-actions="{ row }"><div class="flex flex-wrap gap-2"><IconButton :action="canManage ? 'edit' : 'view'" :label="t(canManage ? 'rbacEdit' : 'rbacDetails')" :disabled="saving" @click="edit(row)" /><UiButton variant="secondary" :disabled="saving" @click="loadHistory(row)">{{ t('numberingHistory') }}</UiButton></div></template>
+                <template #cell-actions="{ row }"><div class="flex flex-wrap justify-center gap-2"><IconButton :action="canManage ? 'edit' : 'view'" :label="t(canManage ? 'rbacEdit' : 'rbacDetails')" :disabled="saving" @click="edit(row)" /><UiButton variant="secondary" :disabled="saving" @click="loadHistory(row)">{{ t('numberingHistory') }}</UiButton></div></template>
             </DataTable>
             <FormModal v-if="editor" :title="t(editor.id ? 'numberingEdit' : 'numberingCreate')" :subtitle="t('numberingIdentityHelp')" :busy="saving" @close="editor = null">
             <form ref="editorElement" novalidate class="flex flex-col gap-5" @submit.prevent="confirmationOpen = canManage">

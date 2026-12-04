@@ -43,6 +43,55 @@ class ManageOutgoingCorrespondence
             ->where('company_id', $scope->companyId)->where('site_id', $scope->siteId)->where('department_id', $scope->departmentId));
     }
 
+    /** @return list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> */
+    public function authorizedListingContexts(User $actor, int $companyId, int $siteId, ?int $departmentId, bool $allDepartments): array
+    {
+        if (! $allDepartments) {
+            $scope = new DocumentScope($companyId, $siteId, $departmentId);
+            $this->authorizeContext($actor, $scope);
+
+            return [[
+                'company_id' => $companyId,
+                'site_id' => $siteId,
+                'department_id' => $departmentId,
+                'scope_id' => (int) $scope->authorizationScope()->id,
+            ]];
+        }
+
+        $contexts = app(CorrespondenceContexts::class)->forUser($actor, [
+            'company_id' => $companyId,
+            'site_id' => $siteId,
+            'all_departments' => 1,
+        ]);
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = AuthorizationScope::context('site', $companyId, $siteId)->id;
+        abort_if($scopeId === null, 403, 'rbacForbidden');
+
+        return array_map(fn (array $context): array => [
+            'company_id' => (int) $context['company_id'],
+            'site_id' => (int) $context['site_id'],
+            'department_id' => $context['department_id'] === null ? null : (int) $context['department_id'],
+            'scope_id' => (int) $scopeId,
+        ], $contexts);
+    }
+
+    /** @param list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> $contexts
+     * @return Builder<OutgoingCorrespondence>
+     */
+    public function listingQuery(User $actor, array $contexts): Builder
+    {
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = $contexts[0]['scope_id'];
+        $visibleProfiles = app(SearchDocuments::class)->visibleProfilesForContexts($actor, $contexts, DocumentResourceType::Outgoing);
+
+        return OutgoingCorrespondence::query()
+            ->where('outgoing_correspondences.scope_id', $scopeId)
+            ->whereIn('outgoing_correspondences.profile_id', $visibleProfiles->select('id'))
+            ->with(['profile.department', 'type.category', 'recipients.delivery', 'operation']);
+    }
+
     public function canRead(User $actor, OutgoingCorrespondence $record): bool
     {
         return $this->documents->allows($actor, DocumentSecurityDescriptor::fromProfile($record->profile), DocumentOperation::Metadata);
@@ -153,8 +202,9 @@ class ManageOutgoingCorrespondence
                 $officialSupport = app(ManageNumbering::class)->forCorrespondencePolicy($actor, $scope, 'outgoing', NumberingPurpose::OfficialOutgoing);
                 if ($draft->type->code !== 'LTR') {
                     $configuration = $officialSupport->currentConfiguration;
-                    if (! $configuration?->active || $officialSupport->reset_policy !== NumberingResetPolicy::Annual || $configuration->padding !== 4
-                        || str_replace('{prefix}', $configuration->prefix, $configuration->format['pattern'] ?? '') !== 'XPPL-OUT-{year2}-{sequence}') {
+                    if (! $configuration?->active || ! XpplNumbering::supportsOfficialOutgoingFormat(
+                        $officialSupport->reset_policy, $configuration->prefix, $configuration->padding, $configuration->format
+                    )) {
                         throw ValidationException::withMessages(['outgoing' => 'outgoingOfficialNumberingUnavailable']);
                     }
                 }
@@ -199,6 +249,7 @@ class ManageOutgoingCorrespondence
                     app(DocumentApprovals::class)->requireApproved($actor, $record);
                     $record->fill(['status' => 'registered', 'internal_number' => $internalNumber, 'official_number' => $officialNumber,
                         'registered_by' => $actor->id, 'registered_at' => now(), 'updated_by' => $actor->id]);
+                    $record->retention_snapshot = DocumentRetention::capture($record);
                     if (! $record->save()) {
                         throw new LogicException('Outgoing registration persistence cancelled.');
                     }
@@ -240,7 +291,7 @@ class ManageOutgoingCorrespondence
             'recipients.*.phone' => ['nullable', 'string', 'max:64'],
             'recipients.*.address' => ['nullable', 'string', 'max:500'],
         ];
-        foreach (['scope_id', 'profile_id', 'register_id', 'category_id', 'internal_number', 'official_number', 'status', 'registered_by', 'registered_at', 'created_by', 'updated_by', 'issuance_id', 'id'] as $field) {
+        foreach (['scope_id', 'profile_id', 'register_id', 'category_id', 'internal_number', 'official_number', 'status', 'registered_by', 'registered_at', 'created_by', 'updated_by', 'issuance_id', 'id', 'all_departments'] as $field) {
             $rules[$field] = ['prohibited'];
         }
 

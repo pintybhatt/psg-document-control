@@ -7,6 +7,7 @@ use App\Authorization\ManageRoles;
 use App\Http\Requests\AssignRoleRequest;
 use App\Http\Requests\RbacScopeRequest;
 use App\Http\Resources\RoleAssignmentResource;
+use App\Http\TableSort;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserRoleAssignment;
@@ -20,8 +21,15 @@ class RoleAssignmentController extends Controller
         $scope = $request->scopeContext();
         $access->authorize($request->user(), 'assignments.view', $scope);
 
-        return RoleAssignmentResource::collection(UserRoleAssignment::query()->whereHas('scope', fn ($query) => $query->where('scope_key', $scope->scope_key))
-            ->with(['user', 'role', 'scope'])->orderByDesc('id')->paginate($request->integer('per_page', 10)));
+        $query = UserRoleAssignment::query()->whereHas('scope', fn ($query) => $query->where('scope_key', $scope->scope_key))->with(['user', 'role', 'scope']);
+        $role = TableSort::localizedText('roles.name_en', 'roles.name_lo', $request->input('language') === 'lo');
+        TableSort::apply($query, $request, [
+            'user_name' => '(SELECT name FROM users WHERE users.id = user_role_assignments.user_id)',
+            'role_name' => "(SELECT {$role} FROM roles WHERE roles.id = user_role_assignments.role_id)",
+            'status' => 'active',
+        ]);
+
+        return RoleAssignmentResource::collection($query->orderByDesc('id')->paginate($request->integer('per_page', 10)));
     }
 
     public function store(AssignRoleRequest $request, ManageRoles $manager): RoleAssignmentResource

@@ -20,6 +20,8 @@ const styles = {
     archived: 'border-slate-300 bg-slate-100 text-slate-700',
     effective: 'border-emerald-200 bg-emerald-50 text-emerald-800',
     active: 'border-green-200 bg-green-50 text-green-800',
+    published: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    retired: 'border-slate-300 bg-slate-100 text-slate-700',
     inactive: 'border-red-200 bg-red-50 text-red-800',
     blocked: 'border-amber-200 bg-amber-50 text-amber-900',
     revoked: 'border-red-200 bg-red-50 text-red-800',

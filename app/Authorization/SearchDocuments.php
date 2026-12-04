@@ -34,6 +34,34 @@ class SearchDocuments
         return $this->metadataVisibility($actor, $profiles);
     }
 
+    /** @param list<array<string, mixed>> $contexts
+     * @return EloquentBuilder<DocumentSecurityProfile>
+     */
+    public function visibleProfilesForContexts(User $actor, array $contexts, ?DocumentResourceType $resourceType = null): EloquentBuilder
+    {
+        if ($contexts === []) {
+            return DocumentSecurityProfile::query()->whereRaw('1 = 0');
+        }
+
+        $profiles = DocumentSecurityProfile::query()->where('active', true)
+            ->when($resourceType !== null, fn (EloquentBuilder $query): EloquentBuilder => $query->where('resource_type', $resourceType->value))
+            ->whereIn('classification', array_column(Confidentiality::cases(), 'value'))
+            ->where(function (EloquentBuilder $query) use ($contexts): void {
+                foreach ($contexts as $context) {
+                    $query->orWhere(function (EloquentBuilder $branch) use ($context): void {
+                        $branch->where('company_id', $context['company_id'])->where('site_id', $context['site_id']);
+                        if ($context['department_id'] === null) {
+                            $branch->whereNull('department_id');
+                        } else {
+                            $branch->where('department_id', $context['department_id']);
+                        }
+                    });
+                }
+            });
+
+        return $this->metadataVisibility($actor, $profiles);
+    }
+
     /** @param EloquentBuilder<DocumentSecurityProfile> $profiles
      * @return EloquentBuilder<DocumentSecurityProfile>
      */
@@ -109,8 +137,10 @@ class SearchDocuments
             $table = match ($register) {
                 'incoming' => 'incoming_correspondences', 'outgoing' => 'outgoing_correspondences', default => 'controlled_documents'
             };
+            $visibleProfile = (clone $profiles)->where('resource_type', $register)
+                ->whereColumn('document_security_profiles.id', 'd.profile_id')->selectRaw('1');
             $query = DB::table($table.' as d')->whereIn('d.scope_id', $scopeIds)
-                ->whereIn('d.profile_id', (clone $profiles)->where('resource_type', $register)->select('id'));
+                ->whereExists($visibleProfile->toBase());
             $number = $register === 'controlled' ? 'd.document_code' : 'd.internal_number';
             $date = match ($register) {
                 'incoming' => 'd.received_date', 'outgoing' => 'd.document_date', default => 'r.effective_date'
@@ -183,7 +213,7 @@ class SearchDocuments
             $union = $union ? $union->unionAll($query) : $query;
         }
         if ($union === null) {
-            $union = DB::table('controlled_documents as d')->selectRaw('d.id, d.created_at, d.document_code as number, NULL as document_date, ? as register', ['controlled'])->whereRaw('1 = 0');
+            $union = DB::table('controlled_documents as d')->selectRaw('d.id, d.created_at, d.type_id, d.profile_id, d.internal_number, d.current_revision_id, d.document_code as number, NULL as document_date, NULL as title_en, NULL as title_lo, NULL as status, NULL as authoritative_revision, ? as register', ['controlled'])->whereRaw('1 = 0');
         }
         $query = DB::query()->fromSub($union, 'results');
         match ($filters['sort'] ?? 'recent') {

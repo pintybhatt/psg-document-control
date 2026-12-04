@@ -1,4 +1,5 @@
 <script setup>
+import { useTableSort } from '../utilities/tableSort.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import UiButton from './ui/UiButton.vue';
 import IconButton from './ui/IconButton.vue';
@@ -49,12 +50,16 @@ const label = item => item?.[language.value === 'lo' ? 'name_lo' : 'name_en'] ||
 const contextOptions = computed(() => contexts.value.map(context => ({ value: String(context.department_id ?? 'site'), label: context.department ? label(context.department) : t('confidentialitySiteScope') })));
 const userOptions = computed(() => [{ value: '', label: t('uiChoose') }, ...users.value.map(user => ({ value: user.id, label: `${user.name} (${user.email})` }))]);
 const levelOptions = computed(() => levels.value.map(level => ({ value: level, label: t(`confidentiality-${level}`) })));
+const clearanceSorting = useTableSort();
+const documentSorting = useTableSort();
+const grantSorting = useTableSort();
+let appliedSearch = '';
 const columns = computed(() => [
-    { key: 'account', label: t('rbacAccount') }, { key: 'access', label: t('confidentialityAccess') },
-    { key: 'state', label: t('membershipEffectiveStatus') }, { key: 'expiry', label: t('confidentialityExpiry') },
-    { key: 'revoked', label: t('confidentialityRevokedAt') }, { key: 'actions', label: t('rbacActions') },
+    { key: 'account', sortable: true, label: t('rbacAccount') }, { key: 'access', sortable: true, label: t('confidentialityAccess') },
+    { key: 'state', align: 'center', label: t('membershipEffectiveStatus') }, { key: 'expiry', sortable: true, align: 'center', label: t('confidentialityExpiry') },
+    { key: 'revoked', sortable: true, align: 'center', label: t('confidentialityRevokedAt') }, { key: 'actions', align: 'center', label: t('rbacActions') },
 ]);
-const documentColumns = computed(() => [{ key: 'registerLabel', label: t('confidentialityRegister') }, { key: 'number', label: t('confidentialityNumber') }, { key: 'title', label: t('confidentialityDocument') }, { key: 'actions', label: t('rbacActions') }]);
+const documentColumns = computed(() => [{ key: 'registerLabel', sortable: true, label: t('confidentialityRegister') }, { key: 'number', sortable: true, label: t('confidentialityNumber') }, { key: 'title', sortable: true, label: t('confidentialityDocument') }, { key: 'actions', align: 'center', label: t('rbacActions') }]);
 const documentRows = computed(() => documents.value.map(row => ({ ...row, key: `${row.register}:${row.id}`, registerLabel: t(`confidentialityRegister-${row.register}`), number: row.number || '—', title: language.value === 'lo' ? row.title_lo || row.title_en : row.title_en })));
 const selectedDocumentLabel = computed(() => selectedDocument.value ? `${selectedDocument.value.number || '—'} · ${language.value === 'lo' ? selectedDocument.value.title_lo || selectedDocument.value.title_en : selectedDocument.value.title_en}` : '');
 const clearanceRows = computed(() => displayRows(clearances.value));
@@ -68,8 +73,9 @@ function url(path, extra = {}) {
 }
 function handleError(error) {
     if (error.name === 'AbortError') { return; }
-    errorKey.value = Object.values(error.fields ?? {}).flat().find(key => /^(confidentiality|documentSecurity)/.test(key)) ?? error.message ?? 'rbacRequestFailed';
+    errorKey.value = Object.values(error.fields ?? {}).flat().find(key => /^(confidentiality|documentSecurity|uiSort)/.test(key)) ?? error.message ?? 'rbacRequestFailed';
     if ([401, 403, 419].includes(error.status)) {
+        clearanceSorting.resetSort(); documentSorting.resetSort(); grantSorting.resetSort();
         controller.abort(); contexts.value = []; users.value = []; clearances.value = []; documents.value = []; grants.value = []; selectedDocument.value = null;
         confirmationOpen.value = false;
         emit('unauthorized', error);
@@ -83,12 +89,12 @@ async function run(operation) {
 }
 async function loadClearances(signal) {
     if (!levels.value.length) { return; }
-    const response = await request(url('clearances', { page: clearancePage.value }), { signal });
+    const response = await request(url('clearances', { page: clearancePage.value, ...clearanceSorting.sortParams.value }), { signal });
     if (!signal.aborted) { clearances.value = response.data; clearanceTotal.value = response.meta.total; }
 }
 async function loadGrants(signal) {
     if (!selectedDocument.value) { return; }
-    const response = await request(url(grantsPath(), { page: grantPage.value }), { signal });
+    const response = await request(url(grantsPath(), { page: grantPage.value, ...grantSorting.sortParams.value }), { signal });
     if (!signal.aborted) { grants.value = response.data; grantTotal.value = response.meta.total; }
 }
 function grantsPath() { return `documents/${selectedDocument.value.register}/${selectedDocument.value.id}/grants`; }
@@ -100,14 +106,15 @@ async function searchUsers() {
     });
 }
 async function searchDocuments(reset = true) {
-    if (reset) { documentPage.value = 1; }
+    if (reset) { documentPage.value = 1; appliedSearch = documentSearch.value; }
     selectedDocument.value = null; grants.value = []; documents.value = []; documentTotal.value = 0;
     await run(async signal => {
-        const response = await request(url('documents', { search: documentSearch.value, page: documentPage.value }), { signal });
+        const response = await request(url('documents', { search: appliedSearch, page: documentPage.value, ...documentSorting.sortParams.value, language: language.value }), { signal });
         if (!signal.aborted) { documents.value = response.data; documentTotal.value = response.meta.total; }
     });
 }
 async function selectDocument(row) {
+    grantSorting.resetSort();
     selectedDocument.value = row; grants.value = []; grantPage.value = 1; grantTotal.value = 0; operations.value = [];
     await run(loadGrants);
 }
@@ -140,6 +147,7 @@ async function revoke() {
     finally { saving.value = false; }
 }
 async function resetScope() {
+    clearanceSorting.resetSort(); documentSorting.resetSort(); grantSorting.resetSort(); appliedSearch = '';
     controller.abort(); controller = new AbortController();
     userSearch.value = ''; users.value = []; userId.value = ''; expiry.value = ''; operations.value = []; classification.value = levels.value[0] ?? '';
     documentSearch.value = ''; documents.value = []; selectedDocument.value = null; grants.value = []; clearances.value = [];
@@ -148,6 +156,9 @@ async function resetScope() {
     await run(loadClearances);
 }
 watch(contextKey, resetScope);
+watch(language, () => {
+    if (documentSorting.sort.value.key) { documentPage.value = 1; searchDocuments(false); }
+});
 onMounted(() => run(async signal => {
     const response = await request(url('contexts'), { signal });
     if (signal.aborted) { return; }
@@ -181,7 +192,7 @@ function changeDocumentPage({ page }) { documentPage.value = page; searchDocumen
                     <SelectInput v-model="classification" :label="t('confidentialityClassification')" :options="levelOptions" :disabled="saving || loading" />
                     <UiButton type="submit" :disabled="saving || loading || !userId || !classification">{{ t('confidentialityGrantClearance') }}</UiButton>
                 </form>
-                <DataTable v-model:page="clearancePage" :rows="clearanceRows" :columns="columns" :caption="t('confidentialityClearances')" :loading="loading" server-side :total="clearanceTotal" :per-page="10" @change="changeClearancePage">
+                <DataTable v-model:page="clearancePage" v-model:sort="clearanceSorting.sort.value" :rows="clearanceRows" :columns="columns" :caption="t('confidentialityClearances')" :loading="loading" server-side :total="clearanceTotal" :per-page="10" @change="changeClearancePage">
                     <template #cell-actions="{ row }"><IconButton v-if="row.revocable" action="delete" :label="t('confidentialityRevoke')" :disabled="saving || loading" @click="prepareRevoke('clearance', row)" /></template>
                 </DataTable>
             </section>
@@ -192,7 +203,7 @@ function changeDocumentPage({ page }) { documentPage.value = page; searchDocumen
                     <TextInput v-model="documentSearch" :label="t('confidentialityDocumentSearch')" maxlength="200" :disabled="saving || loading" />
                     <UiButton type="submit" variant="secondary" :disabled="saving || loading">{{ t('confidentialityFindDocuments') }}</UiButton>
                 </form>
-                <DataTable v-model:page="documentPage" :rows="documentRows" :columns="documentColumns" :caption="t('confidentialityDocuments')" :loading="loading" server-side :total="documentTotal" :per-page="10" @change="changeDocumentPage">
+                <DataTable v-model:page="documentPage" v-model:sort="documentSorting.sort.value" :rows="documentRows" :columns="documentColumns" :caption="t('confidentialityDocuments')" :loading="loading" server-side :total="documentTotal" :per-page="10" @change="changeDocumentPage">
                     <template #cell-actions="{ row }"><UiButton variant="secondary" :disabled="saving || loading" @click="selectDocument(row)">{{ t('confidentialityManageAccess') }}</UiButton></template>
                 </DataTable>
                 <template v-if="selectedDocument">
@@ -204,7 +215,7 @@ function changeDocumentPage({ page }) { documentPage.value = page; searchDocumen
                         </fieldset>
                         <div><UiButton type="submit" :disabled="saving || loading || !userId || !operations.length">{{ t('confidentialityGrantDocument') }}</UiButton></div>
                     </form>
-                    <DataTable v-model:page="grantPage" :rows="grantRows" :columns="columns" :caption="t('confidentialityExistingGrants')" :loading="loading" server-side :total="grantTotal" :per-page="10" @change="changeGrantPage">
+                    <DataTable v-model:page="grantPage" v-model:sort="grantSorting.sort.value" :rows="grantRows" :columns="columns" :caption="t('confidentialityExistingGrants')" :loading="loading" server-side :total="grantTotal" :per-page="10" @change="changeGrantPage">
                         <template #cell-actions="{ row }"><IconButton v-if="row.revocable" action="delete" :label="t('confidentialityRevoke')" :disabled="saving || loading" @click="prepareRevoke('document', row)" /></template>
                     </DataTable>
                 </template>

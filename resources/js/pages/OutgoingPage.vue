@@ -20,6 +20,6 @@ onBeforeUnmount(() => { if (!shared) { workspace.revoke(); } });
         <p v-if="error && !shared" role="alert">{{ t(error) }}</p>
         <p v-if="loading" role="status">{{ t('uiLoading') }}</p>
         <p v-else-if="!selected && !error" class="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">{{ t('outgoingNoContexts') }}</p>
-        <Correspondence v-if="selected" v-model:context-key="unitKey" :scope="selected" :department-options="options" :endpoint="endpoints.endpoint" :incoming-endpoint="endpoints.incoming" :csrf-token="csrfToken" @unauthorized="workspace.revoke" />
+        <Correspondence v-if="selected" v-model:context-key="unitKey" :scope="selected" :contexts="units" :department-options="options" :endpoint="endpoints.endpoint" :incoming-endpoint="endpoints.incoming" :templates-endpoint="endpoints.templates" :csrf-token="csrfToken" @unauthorized="workspace.revoke" />
     </section>
 </template>

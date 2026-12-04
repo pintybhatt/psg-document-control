@@ -42,6 +42,55 @@ class ManageIncomingCorrespondence
             ->where('company_id', $scope->companyId)->where('site_id', $scope->siteId)->where('department_id', $scope->departmentId));
     }
 
+    /** @return list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> */
+    public function authorizedListingContexts(User $actor, int $companyId, int $siteId, ?int $departmentId, bool $allDepartments): array
+    {
+        if (! $allDepartments) {
+            $scope = new DocumentScope($companyId, $siteId, $departmentId);
+            $this->authorizeContext($actor, $scope);
+
+            return [[
+                'company_id' => $companyId,
+                'site_id' => $siteId,
+                'department_id' => $departmentId,
+                'scope_id' => (int) $scope->authorizationScope()->id,
+            ]];
+        }
+
+        $contexts = app(CorrespondenceContexts::class)->forUser($actor, [
+            'company_id' => $companyId,
+            'site_id' => $siteId,
+            'all_departments' => 1,
+        ]);
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = AuthorizationScope::context('site', $companyId, $siteId)->id;
+        abort_if($scopeId === null, 403, 'rbacForbidden');
+
+        return array_map(fn (array $context): array => [
+            'company_id' => (int) $context['company_id'],
+            'site_id' => (int) $context['site_id'],
+            'department_id' => $context['department_id'] === null ? null : (int) $context['department_id'],
+            'scope_id' => (int) $scopeId,
+        ], $contexts);
+    }
+
+    /** @param list<array{company_id: int, site_id: int, department_id: ?int, scope_id: int}> $contexts
+     * @return Builder<IncomingCorrespondence>
+     */
+    public function listingQuery(User $actor, array $contexts): Builder
+    {
+        abort_if($contexts === [], 403, 'rbacForbidden');
+
+        $scopeId = $contexts[0]['scope_id'];
+        $visibleProfiles = app(SearchDocuments::class)->visibleProfilesForContexts($actor, $contexts, DocumentResourceType::Incoming);
+
+        return IncomingCorrespondence::query()
+            ->where('incoming_correspondences.scope_id', $scopeId)
+            ->whereIn('incoming_correspondences.profile_id', $visibleProfiles->select('id'))
+            ->with(['profile.department', 'type.category', 'operation']);
+    }
+
     public function canRead(User $actor, IncomingCorrespondence $record): bool
     {
         return $this->documents->allows($actor, DocumentSecurityDescriptor::fromProfile($record->profile), DocumentOperation::Metadata);
@@ -149,6 +198,7 @@ class ManageIncomingCorrespondence
                 $record->internal_number = $number;
                 $record->registered_by = $actor->id;
                 $record->registered_at = now();
+                $record->retention_snapshot = DocumentRetention::capture($record);
                 $record->updated_by = $actor->id;
                 if (! $record->save()) {
                     throw new LogicException('Registration persistence cancelled.');
@@ -180,7 +230,7 @@ class ManageIncomingCorrespondence
             'channel' => [$creating ? 'required' : 'sometimes', Rule::in(['email', 'courier', 'hand_delivery', 'post', 'other'])],
             'classification' => $creating ? ['required', Rule::enum(Confidentiality::class)] : ['prohibited'],
         ];
-        foreach (['scope_id', 'profile_id', 'register_id', 'category_id', 'internal_number', 'status', 'registered_by', 'registered_at', 'created_by', 'updated_by', 'issuance_id', 'id'] as $field) {
+        foreach (['scope_id', 'profile_id', 'register_id', 'category_id', 'internal_number', 'status', 'registered_by', 'registered_at', 'created_by', 'updated_by', 'issuance_id', 'id', 'all_departments'] as $field) {
             $rules[$field] = ['prohibited'];
         }
 
